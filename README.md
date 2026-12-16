@@ -2,7 +2,7 @@
 
 **A full-stack agricultural marketplace that connects farmers with fertilizer vendors, from product discovery through vendor-managed order fulfilment.**
 
-**Category:** Full-stack web application · **Stack:** Java 25, Spring Boot 3.5.16, MySQL, HTML/CSS/JavaScript, React 18 (CDN), Bootstrap 5.3.8<br>
+**Category:** Full-stack web application · **Stack:** Java 21, Spring Boot 3.3.3, MySQL, HTML/CSS/JavaScript, React 18 (CDN), Bootstrap 5.3.8<br>
 **Repository:** [vedant-2506/FarmFeed](https://github.com/vedant-2506/FarmFeed) ·
 
 FarmFeed gives farmers one place to browse agricultural products and seller-specific offers, manage a cart, and place Cash on Delivery (COD) orders. Vendors manage their own inventory and process assigned orders. Administrators have separate user and platform-management workflows.
@@ -50,6 +50,7 @@ These features are present in the controller, service, and page implementations.
 
 ## How an order works
 
+
 1. A farmer registers or signs in; a successful login establishes a server-side session.
 2. The farmer browses products and chooses an active offer from a specific vendor.
 3. The selected product, vendor, and quantity are saved to the farmer's cart.
@@ -81,8 +82,8 @@ flowchart TD
 
 | Technology | Purpose in FarmFeed |
 |---|---|
-| Java 25 | Backend language and configured compilation target. |
-| Spring Boot 3.5.16 | Application runtime and configuration. |
+| Java 21 | Backend language and configured compilation target. |
+| Spring Boot 3.3.3 | Application runtime and configuration. |
 | Spring MVC / Web | Serves REST endpoints and static web resources. |
 | Spring Data JPA | Repository-based persistence for application entities. |
 | Spring JDBC | Direct SQL access for selected operations, including product queries and database checks. |
@@ -268,7 +269,7 @@ These controls are evidence of authentication and some authorization checks, not
 
 ### Prerequisites
 
-- JDK 25.
+- JDK 21.
 - MySQL with permission to create or update the application schema.
 - Network access for the Maven Wrapper to download Maven and dependencies on first use.
 
@@ -313,7 +314,7 @@ The configured application port is `8080`; set `PORT` to override it. The home p
 
 ### Run tests
 
-Use JDK 25, then run from the `farmFeed/` directory:
+Use JDK 21, then run from the `farmFeed/` directory:
 
 ```bash
 ./mvnw test
