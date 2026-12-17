@@ -277,22 +277,10 @@
         <div class="checkout-card">
           <h4><i class="bi bi-credit-card"></i> Select Payment Method</h4>
           
-          <div class="payment-option selected" onclick="selectPayment('cash')">
+          <div class="payment-option selected">
             <input type="radio" name="paymentMethod" value="cash" checked>
             <span><strong>Cash on Delivery</strong></span>
-            <div class="text-muted" style="font-size: 12px; margin-top: 5px;">Pay when your order arrives</div>
-          </div>
-
-          <div class="payment-option" onclick="selectPayment('card')">
-            <input type="radio" name="paymentMethod" value="card">
-            <span><strong>Debit/Credit Card</strong></span>
-            <div class="text-muted" style="font-size: 12px; margin-top: 5px;">Visa, Mastercard, Rupay</div>
-          </div>
-
-          <div class="payment-option" onclick="selectPayment('online')">
-            <input type="radio" name="paymentMethod" value="online">
-            <span><strong>UPI / Online Banking</strong></span>
-            <div class="text-muted" style="font-size: 12px; margin-top: 5px;">Secure & Fast</div>
+            <div class="text-muted" style="font-size: 12px; margin-top: 5px;">Pay when your order arrives. Online payment is not available yet.</div>
           </div>
         </div>
 
@@ -349,25 +337,36 @@
     const BASE_URL = window.API_BASE_URL || window.location.origin;
     let cart = [];
 
+    function escapeHtml(value) {
+      return String(value ?? "").replace(/[&<>"']/g, character => ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;"
+      })[character]);
+    }
+
     document.addEventListener("DOMContentLoaded", async () => {
       const farmerId = localStorage.getItem("farmer_id");
       
       if (!farmerId) {
-<<<<<<< HEAD
         if (window.Toast) Toast.error("Please login first!");
         setTimeout(() => {
             window.location.href = "Login.html";
         }, 2000);
-=======
-        alert("login first");
-        window.location.href = "Login.html";
->>>>>>> 80581568b497d44057ac1e76cfd3dc0e15879263
         return;
       }
 
-      // Load cart from database
+      // Load the authenticated farmer's cart from the database.
       try {
-        const response = await fetch(`${BASE_URL}/api/cart/farmer/${farmerId}/details`);
+        const response = await fetch(`${BASE_URL}/api/cart/farmer/${farmerId}/details`, {
+          credentials: "same-origin"
+        });
+        if (response.status === 401) {
+          window.location.href = "Login.html";
+          return;
+        }
         const data = await response.json();
         
         if (data.success && data.data) {
@@ -375,10 +374,10 @@
           cart = data.data.map(item => ({
             id: item.product.id,
             name: item.product.name,
-            price: item.product.price,
+            price: Number(item.product.price),
             qty: item.quantity,
-            vendorId: item.product.vendor_id || 1,
-            vendorName: item.product.vendor_name || "vendor",
+            vendorId: item.product.vendorId,
+            vendorName: item.product.vendorName || "Seller",
             cartId: item.cartId
           }));
         }
@@ -387,15 +386,10 @@
       }
       
       if (cart.length === 0) {
-<<<<<<< HEAD
         if (window.Toast) Toast.warning("Your cart is empty!");
         setTimeout(() => {
             window.location.href = "Cart.html";
         }, 2000);
-=======
-        alert("cart is empty");
-        window.location.href = "Cart.html";
->>>>>>> 80581568b497d44057ac1e76cfd3dc0e15879263
         return;
       }
 
@@ -410,18 +404,28 @@
         document.getElementById("postalCode").value = savedAddress.postalCode || "";
       }
 
+      try {
+        const profileResponse = await fetch(`${BASE_URL}/api/farmer/${farmerId}`, {
+          credentials: "same-origin"
+        });
+        const profile = await profileResponse.json();
+        if (profileResponse.ok && profile.success) {
+          document.getElementById("fullName").value ||= profile.fullName || "";
+          document.getElementById("phone").value ||= profile.phone || "";
+          document.getElementById("streetAddress").value ||= profile.address || "";
+          document.getElementById("city").value ||= profile.city || "";
+          document.getElementById("state").value ||= profile.state || "";
+        }
+      } catch (error) {
+        console.error("Could not prefill farmer details:", error);
+      }
+
       displayOrderItems();
       displaySummary();
 
       // Place order button
       document.getElementById("placeOrderBtn").addEventListener("click", placeOrder);
     });
-
-    function selectPayment(method) {
-      document.querySelectorAll(".payment-option").forEach(opt => opt.classList.remove("selected"));
-      document.querySelector(`[onclick="selectPayment('${method}')"]`).classList.add("selected");
-      document.querySelector(`input[value="${method}"]`).checked = true;
-    }
 
     function displayOrderItems() {
       const container = document.getElementById("orderItemsContainer");
@@ -441,13 +445,13 @@
 
         const vendorDiv = document.createElement("div");
         vendorDiv.innerHTML = `
-          <div class="vendor-badge">${vendorName}</div>
+          <div class="vendor-badge">${escapeHtml(vendorName)}</div>
           <div style="margin: 15px 0;">
         `;
 
         items.forEach(item => {
           const qty = item.qty || 1;
-          const price = parseInt(String(item.price).replace(/[^0-9]/g, ""), 10) || 0;
+          const price = Number(item.price) || 0;
           const subtotal = price * qty;
           vendorTotal += subtotal;
 
@@ -455,10 +459,10 @@
             <div class="order-item-box">
               <div style="display: flex; justify-content: space-between; align-items: center;">
                 <div>
-                  <strong>${item.name}</strong>
+                  <strong>${escapeHtml(item.name)}</strong>
                   <div style="font-size: 12px; color: #999;">Rs${price} × ${qty}</div>
                 </div>
-                <strong style="color: #28a745;">Rs${subtotal}</strong>
+                <strong style="color: #28a745;">Rs${subtotal.toFixed(2)}</strong>
               </div>
             </div>
           `;
@@ -466,7 +470,7 @@
 
         vendorDiv.innerHTML += `
             <div style="border-top: 2px solid #ddd; padding-top: 10px; margin-top: 10px;">
-              <strong style="color: #28a745;">Vendor Total: Rs${vendorTotal}</strong>
+              <strong style="color: #28a745;">Vendor Total: Rs${vendorTotal.toFixed(2)}</strong>
             </div>
           </div>
         `;
@@ -481,33 +485,21 @@
 
       cart.forEach(item => {
         const qty = item.qty || 1;
-        const price = parseInt(String(item.price).replace(/[^0-9]/g, ""), 10) || 0;
+        const price = Number(item.price) || 0;
         subtotal += price * qty;
       });
-
-      const gst = subtotal * 0.18;
-      const shippingCharge = 0; // Free shipping
-      const total = subtotal + gst + shippingCharge;
 
       container.innerHTML = `
         <div class="price-row">
           <span>Subtotal:</span>
           <span>Rs${subtotal.toLocaleString("en-IN")}</span>
         </div>
-        <div class="price-row">
-          <span>GST (18%):</span>
-          <span>Rs${gst.toFixed(2)}</span>
-        </div>
-        <div class="price-row">
-          <span>Shipping:</span>
-          <span style="color: green;">FREE</span>
-        </div>
         <div class="price-row important">
           <span>Total Amount:</span>
-          <span>Rs${total.toFixed(2)}</span>
+          <span>Rs${subtotal.toFixed(2)}</span>
         </div>
         <div style="margin-top: 20px; padding: 12px; background: #f0f8f5; border-radius: 6px; font-size: 13px; color: #28a745;">
-          <i class="bi bi-shield-check"></i> <strong>Secure Payment</strong> - Your data is protected
+          <i class="bi bi-cash-coin"></i> <strong>Cash on Delivery</strong> - No online payment gateway is connected
         </div>
       `;
     }
@@ -523,42 +515,22 @@
 
       // Validation
       if (!fullName || !phone || !streetAddress || !city || !state || !postalCode) {
-<<<<<<< HEAD
         if (window.Toast) Toast.warning("Please fill all address fields!");
-=======
-        alert("fill all address fields");
->>>>>>> 80581568b497d44057ac1e76cfd3dc0e15879263
         return;
       }
 
       if (!/^\d{10}$/.test(phone)) {
-<<<<<<< HEAD
         if (window.Toast) Toast.warning("Phone number must be 10 digits!");
-=======
-        alert("phone needs to be 10 digits");
->>>>>>> 80581568b497d44057ac1e76cfd3dc0e15879263
         return;
       }
-
-      const farmerId = localStorage.getItem("farmer_id");
-      const deliveryAddress = `${streetAddress}, ${city}, ${state} ${postalCode}`;
+      if (!/^\d{6}$/.test(postalCode)) {
+        if (window.Toast) Toast.warning("PIN code must be 6 digits!");
+        return;
+      }
 
       // Save address for future use
       localStorage.setItem("savedAddress", JSON.stringify({
         fullName, phone, streetAddress, city, state, postalCode
-      }));
-
-      // Prepare cart items for API
-      const cartItems = cart.map(item => ({
-<<<<<<< HEAD
-        product_id: item.productId || item.id,
-        vendor_id: item.vendor_id || item.vendorId || 1,
-=======
-        product_id: item.id,
-        vendor_id: item.vendorId || 1,
->>>>>>> 80581568b497d44057ac1e76cfd3dc0e15879263
-        quantity: item.qty || 1,
-        price: typeof item.price === 'string' ? parseInt(item.price.replace(/[^0-9]/g, ""), 10) : item.price
       }));
 
       try {
@@ -568,27 +540,21 @@
         const response = await fetch(`${BASE_URL}/api/orders/place`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
           body: JSON.stringify({
-            farmerId: parseInt(farmerId),
-            deliveryAddress: deliveryAddress,
-            paymentMethod: paymentMethod,
-            cartItems: cartItems
+            fullName,
+            phone,
+            streetAddress,
+            city,
+            state,
+            postalCode,
+            paymentMethod
           })
         });
 
         const data = await response.json();
 
         if (data.success) {
-          // Clear cart from database
-          try {
-            await fetch(`${BASE_URL}/api/cart/farmer/${farmerId}/clear`, {
-              method: "DELETE"
-            });
-          } catch (e) {
-            console.error("error clearing cart from db:", e);
-          }
-
-<<<<<<< HEAD
           if (window.Toast) Toast.success("Order placed successfully!");
           
           setTimeout(() => {
@@ -596,24 +562,12 @@
           }, 2000);
         } else {
           if (window.Toast) Toast.error("Order failed: " + data.error);
-=======
-          alert(`order placed\n\n${data.ordersCount} order(s) from ${data.vendorCount} vendor(s)\n\norder ids: ${data.orders.map(o => o.id).join(", ")}`);
-          
-          window.location.href = "FarmerAccount.html";
-        } else {
-          alert("order failed: " + data.error);
->>>>>>> 80581568b497d44057ac1e76cfd3dc0e15879263
           document.getElementById("placeOrderBtn").disabled = false;
           document.getElementById("placeOrderBtn").innerHTML = 'place order';
         }
       } catch (error) {
-<<<<<<< HEAD
         console.error("Error:", error);
         if (window.Toast) Toast.error("Server error. Please try again.");
-=======
-        console.error("error:", error);
-        alert("server error. try again");
->>>>>>> 80581568b497d44057ac1e76cfd3dc0e15879263
         document.getElementById("placeOrderBtn").disabled = false;
         document.getElementById("placeOrderBtn").innerHTML = 'place order';
       }

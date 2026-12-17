@@ -198,10 +198,16 @@
       }
     }
 
-    function performLogout() {
+    async function performLogout() {
       // DO NOT clear cart from database - it should persist across sessions
       // Just clear local session storage
-      const farmerId = localStorage.getItem("farmer_id");
+      try {
+        await fetch(`${window.API_BASE_URL || window.location.origin}/api/auth/logout`, {
+          method: "POST"
+        });
+      } catch (error) {
+        console.error("Could not end the server session:", error);
+      }
 
       localStorage.clear();
       sessionStorage.clear();

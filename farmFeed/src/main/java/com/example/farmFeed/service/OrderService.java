@@ -1,11 +1,15 @@
 package com.example.farmFeed.service;
 
 import com.example.farmFeed.entity.Order;
+import com.example.farmFeed.entity.Cart;
 import com.example.farmFeed.entity.Farmer;
 import com.example.farmFeed.entity.Product;
+import com.example.farmFeed.entity.VendorInventory;
+import com.example.farmFeed.repository.CartRepository;
 import com.example.farmFeed.repository.OrderRepository;
 import com.example.farmFeed.repository.FarmerRepository;
 import com.example.farmFeed.repository.ProductRepository;
+import com.example.farmFeed.repository.VendorInventoryRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -30,23 +34,34 @@ public class OrderService {
     @Autowired
     private FarmerRepository farmerRepository;
 
+    @Autowired
+    private CartRepository cartRepository;
+
+    @Autowired
+    private VendorInventoryRepository vendorInventoryRepository;
+
     /**
      * Create new order
      */
     @Transactional
     public Order createOrder(Order order) {
-        logger.info("Creating order for farmer: {}", order.getFarmerId());
-        
-        populateOrderDisplayFields(order);
-
-        Optional<Product> product = productRepository.findById(order.getProductId());
-        if (product.isPresent()) {
-            // Update product stock
-            Product p = product.get();
-            p.setStockQuantity(Math.max(0, (p.getStockQuantity() == null ? 0 : p.getStockQuantity()) - order.getQuantity()));
-            productRepository.save(p);
+        if (order.getFarmerId() == null || order.getVendorId() == null
+                || order.getProductId() == null || order.getQuantity() == null
+                || order.getQuantity() <= 0
+                || order.getDeliveryAddress() == null || order.getDeliveryAddress().isBlank()) {
+            throw new IllegalArgumentException("Farmer, seller, product, a positive quantity, and delivery address are required");
         }
-        
+
+        VendorInventory offer = vendorInventoryRepository
+                .findActiveOfferForUpdate(order.getVendorId(), order.getProductId())
+                .orElseThrow(() -> new IllegalArgumentException("The selected seller no longer offers this product"));
+        reserveStock(offer, order.getQuantity());
+
+        order.setTotalPrice(offer.getVendorPrice() * order.getQuantity());
+        order.setStatus("pending");
+        order.setPaymentMethod(normalizePaymentMethod(order.getPaymentMethod()));
+        order.setIsPaid(false);
+        populateOrderDisplayFields(order);
         return orderRepository.save(order);
     }
 
@@ -102,12 +117,19 @@ public class OrderService {
     public Order updateOrderStatus(Long orderId, String status) {
         logger.info("Updating order {} status to: {}", orderId, status);
         
-        Optional<Order> order = orderRepository.findById(orderId);
+        Optional<Order> order = orderRepository.findByIdForUpdate(orderId);
         if (order.isPresent()) {
             Order o = order.get();
-            o.setStatus(normalizeOrderStatus(status));
-            
-            if (status.equalsIgnoreCase("delivered")) {
+            String nextStatus = normalizeOrderStatus(status);
+            if (!isValidTransition(o.getStatus(), nextStatus)) {
+                throw new IllegalArgumentException("Invalid order status transition");
+            }
+            if (("rejected".equals(nextStatus) || "cancelled".equals(nextStatus))
+                    && ("pending".equalsIgnoreCase(o.getStatus()) || "shifting".equalsIgnoreCase(o.getStatus()))) {
+                restoreReservedStock(o);
+            }
+            o.setStatus(nextStatus);
+            if ("delivered".equals(nextStatus)) {
                 o.setDeliveryDate(LocalDateTime.now());
             }
             
@@ -156,65 +178,63 @@ public class OrderService {
     }
 
     @Transactional
-    public Map<String, Object> createOrdersFromCart(Long farmerId, String deliveryAddress, String paymentMethod, List<Map<String, Object>> cartItems) {
-        logger.info("Creating orders from cart for farmer: {} at address: {}", farmerId, deliveryAddress);
-        
+    public Map<String, Object> createOrdersFromCart(
+            Long farmerId,
+            String deliveryAddress,
+            String paymentMethod,
+            String customerName,
+            String customerPhone) {
+        logger.info("Creating orders from persisted cart for farmer: {}", farmerId);
+
+        if (farmerId == null || deliveryAddress == null || deliveryAddress.isBlank()
+                || customerName == null || customerName.isBlank()
+                || customerPhone == null || !customerPhone.matches("\\d{10}")) {
+            throw new IllegalArgumentException("Valid customer and delivery details are required");
+        }
+        String normalizedPaymentMethod = normalizePaymentMethod(paymentMethod);
+        List<Cart> cartItems = cartRepository.findByFarmerIdForUpdate(farmerId);
+        if (cartItems.isEmpty()) {
+            throw new IllegalArgumentException("Your cart is empty");
+        }
+
         Map<String, Object> result = new HashMap<>();
         List<Order> createdOrders = new ArrayList<>();
 
-        for (Map<String, Object> item : cartItems) {
-            Long productId = null;
-            if (item.get("product_id") != null) {
-                productId = ((Number) item.get("product_id")).longValue();
+        for (Cart cartItem : cartItems) {
+            if (cartItem.getQuantity() == null || cartItem.getQuantity() <= 0) {
+                throw new IllegalArgumentException("Cart quantities must be positive");
             }
-            Long vendorId = null;
-            Object vendorObj = item.get("vendor_id");
-            if (vendorObj instanceof Number) {
-                vendorId = ((Number) vendorObj).longValue();
-            } else if (vendorObj != null) {
-                String sanitized = vendorObj.toString().replaceAll("[^0-9]", "");
-                if (!sanitized.isEmpty()) {
-                    vendorId = Long.parseLong(sanitized);
-                }
-            }
+            VendorInventory offer = vendorInventoryRepository
+                    .findActiveOfferForUpdate(cartItem.getVendorId(), cartItem.getProductId())
+                    .orElseThrow(() -> new IllegalArgumentException("A cart seller no longer offers its product"));
+            reserveStock(offer, cartItem.getQuantity());
 
-            Integer quantity = item.get("quantity") != null
-                    ? ((Number) item.get("quantity")).intValue()
-                    : (item.get("qty") != null ? ((Number) item.get("qty")).intValue() : 1);
-
-            Double price = item.get("price") != null
-                    ? ((Number) item.get("price")).doubleValue()
-                    : 0.0;
-
-            Order order = new Order();
-            order.setFarmerId(farmerId);
-            order.setVendorId(vendorId);
-            order.setProductId(productId);
-            order.setQuantity(quantity);
-            order.setTotalPrice(price * quantity);
-            order.setStatus("pending");
-            order.setDeliveryAddress(deliveryAddress);
-            order.setPaymentMethod(paymentMethod);
-            order.setIsPaid(false);
-
+            Product product = productRepository.findById(cartItem.getProductId())
+                    .orElseThrow(() -> new IllegalArgumentException("A cart product no longer exists"));
+            Order order = Order.builder()
+                    .farmerId(farmerId)
+                    .vendorId(cartItem.getVendorId())
+                    .productId(product.getId())
+                    .quantity(cartItem.getQuantity())
+                    .totalPrice(offer.getVendorPrice() * cartItem.getQuantity())
+                    .status("pending")
+                    .deliveryAddress(deliveryAddress.trim())
+                    .farmerName(customerName.trim())
+                    .farmerPhone(customerPhone)
+                    .paymentMethod(normalizedPaymentMethod)
+                    .isPaid(false)
+                    .build();
             populateOrderDisplayFields(order);
-
-            Optional<Product> product = productRepository.findById(productId);
-            if (product.isPresent()) {
-                Product p = product.get();
-                p.setStockQuantity(Math.max(0, (p.getStockQuantity() == null ? 0 : p.getStockQuantity()) - quantity));
-                productRepository.save(p);
-            }
-
-            Order savedOrder = orderRepository.save(order);
-            createdOrders.add(savedOrder);
+            createdOrders.add(orderRepository.save(order));
         }
+
+        cartRepository.deleteAll(cartItems);
         
         result.put("success", true);
         result.put("ordersCount", createdOrders.size());
         result.put("orders", createdOrders);
         
-        logger.info("Successfully created {} unassigned orders", createdOrders.size());
+        logger.info("Successfully created {} seller-assigned orders", createdOrders.size());
         return result;
     }
 
@@ -222,22 +242,20 @@ public class OrderService {
      * Cancel order
      */
     @Transactional
-    public Order cancelOrder(Long orderId) {
+    public Order cancelOrder(Long farmerId, Long orderId) {
         logger.info("Cancelling order: {}", orderId);
         
-        Optional<Order> order = orderRepository.findById(orderId);
+        Optional<Order> order = orderRepository.findByIdForUpdate(orderId);
         if (order.isPresent()) {
             Order o = order.get();
-            o.setStatus("cancelled");
-            
-            // Restore stock
-            Optional<Product> product = productRepository.findById(o.getProductId());
-            if (product.isPresent()) {
-                Product p = product.get();
-                p.setStockQuantity((p.getStockQuantity() == null ? 0 : p.getStockQuantity()) + o.getQuantity());
-                productRepository.save(p);
+            if (!farmerId.equals(o.getFarmerId())) {
+                return null;
             }
-            
+            if (!"pending".equalsIgnoreCase(o.getStatus())) {
+                throw new IllegalArgumentException("Only pending orders can be cancelled");
+            }
+            restoreReservedStock(o);
+            o.setStatus("cancelled");
             return orderRepository.save(o);
         }
         
@@ -260,7 +278,7 @@ public class OrderService {
     public Order updateTrackingNumber(Long orderId, String trackingNumber) {
         logger.info("Updating tracking number for order: {} to: {}", orderId, trackingNumber);
         
-        Optional<Order> order = orderRepository.findById(orderId);
+        Optional<Order> order = orderRepository.findByIdForUpdate(orderId);
         if (order.isPresent()) {
             Order o = order.get();
             o.setTrackingNumber(trackingNumber);
@@ -304,15 +322,86 @@ public class OrderService {
     public Order acceptOrderByVendor(Long orderId, Long vendorId) {
         logger.info("Vendor {} accepting order: {}", vendorId, orderId);
         
-        Optional<Order> order = orderRepository.findById(orderId);
+        Optional<Order> order = orderRepository.findByIdForUpdate(orderId);
         if (order.isPresent()) {
             Order o = order.get();
+            if (!"pending".equalsIgnoreCase(o.getStatus())) {
+                throw new IllegalArgumentException("Only pending orders can be accepted");
+            }
+            if (o.getVendorId() != null && !o.getVendorId().equals(vendorId)) {
+                throw new IllegalArgumentException("This order is assigned to another seller");
+            }
+            if (o.getVendorId() == null) {
+                VendorInventory offer = vendorInventoryRepository
+                        .findActiveOfferForUpdate(vendorId, o.getProductId())
+                        .orElseThrow(() -> new IllegalArgumentException("This seller does not offer the ordered product"));
+                reserveStock(offer, o.getQuantity());
+            }
             o.setVendorId(vendorId);
-            o.setStatus("shifting");  // Out for Delivery
+            o.setStatus("shifting");
             return orderRepository.save(o);
         }
         
         return null;
+    }
+
+    @Transactional
+    public Order rejectOrderByVendor(Long orderId, Long vendorId) {
+        Order order = orderRepository.findByIdForUpdate(orderId).orElse(null);
+        if (order == null) {
+            return null;
+        }
+        if (!"pending".equalsIgnoreCase(order.getStatus())) {
+            throw new IllegalArgumentException("Only pending orders can be rejected");
+        }
+        if (order.getVendorId() != null && !order.getVendorId().equals(vendorId)) {
+            throw new IllegalArgumentException("This order is assigned to another seller");
+        }
+        if (order.getVendorId() == null
+                && vendorInventoryRepository.findByVendorIdAndFertilizerIdAndIsActiveTrue(vendorId, order.getProductId()).isEmpty()) {
+            throw new IllegalArgumentException("This seller does not offer the ordered product");
+        }
+        if (order.getVendorId() != null) {
+            restoreReservedStock(order);
+        }
+        order.setStatus("rejected");
+        return orderRepository.save(order);
+    }
+
+    @Transactional
+    public Order updateTrackingNumber(Long orderId, Long vendorId, String trackingNumber) {
+        Order order = orderRepository.findByIdForUpdate(orderId).orElse(null);
+        if (order == null) {
+            return null;
+        }
+        if (!vendorId.equals(order.getVendorId())) {
+            throw new IllegalArgumentException("This order is not assigned to this seller");
+        }
+        if (!"shifting".equalsIgnoreCase(order.getStatus())) {
+            throw new IllegalArgumentException("Only dispatched orders can have tracking updated");
+        }
+        if (trackingNumber == null || trackingNumber.isBlank()) {
+            throw new IllegalArgumentException("Tracking number is required");
+        }
+        order.setTrackingNumber(trackingNumber.trim());
+        return orderRepository.save(order);
+    }
+
+    @Transactional
+    public Order deliverOrderByVendor(Long orderId, Long vendorId) {
+        Order order = orderRepository.findByIdForUpdate(orderId).orElse(null);
+        if (order == null) {
+            return null;
+        }
+        if (!vendorId.equals(order.getVendorId())) {
+            throw new IllegalArgumentException("This order is not assigned to this seller");
+        }
+        if (!"shifting".equalsIgnoreCase(order.getStatus())) {
+            throw new IllegalArgumentException("Only dispatched orders can be marked delivered");
+        }
+        order.setStatus("delivered");
+        order.setDeliveryDate(LocalDateTime.now());
+        return orderRepository.save(order);
     }
 
     private String normalizeOrderStatus(String status) {
@@ -326,6 +415,53 @@ public class OrderService {
         }
 
         return normalized;
+    }
+
+    private String normalizePaymentMethod(String paymentMethod) {
+        if (paymentMethod == null || paymentMethod.isBlank()) {
+            throw new IllegalArgumentException("Payment method is required");
+        }
+        String normalized = paymentMethod.trim().toLowerCase(Locale.ROOT);
+        if (!List.of("cash", "cod", "cash_on_delivery").contains(normalized)) {
+            throw new IllegalArgumentException("Only Cash on Delivery is currently supported");
+        }
+        return "cash";
+    }
+
+    private void reserveStock(VendorInventory offer, Integer quantity) {
+        if (quantity == null || quantity <= 0) {
+            throw new IllegalArgumentException("Quantity must be greater than zero");
+        }
+        int available = offer.getQuantityInStock() == null ? 0 : offer.getQuantityInStock();
+        if (quantity > available) {
+            throw new IllegalArgumentException("Requested quantity exceeds this seller's available stock");
+        }
+        offer.setQuantityInStock(available - quantity);
+        vendorInventoryRepository.save(offer);
+    }
+
+    private void restoreReservedStock(Order order) {
+        if (order.getVendorId() == null || order.getQuantity() == null || order.getQuantity() <= 0) {
+            return;
+        }
+        VendorInventory offer = vendorInventoryRepository
+                .findOfferForUpdate(order.getVendorId(), order.getProductId())
+                .orElseThrow(() -> new IllegalStateException("Reserved seller inventory is unavailable"));
+        int currentStock = offer.getQuantityInStock() == null ? 0 : offer.getQuantityInStock();
+        offer.setQuantityInStock(Math.addExact(currentStock, order.getQuantity()));
+        vendorInventoryRepository.save(offer);
+    }
+
+    private boolean isValidTransition(String currentStatus, String nextStatus) {
+        String current = normalizeOrderStatus(currentStatus);
+        if (current.equals(nextStatus)) {
+            return true;
+        }
+        return switch (current) {
+            case "pending" -> List.of("shifting", "rejected", "cancelled").contains(nextStatus);
+            case "shifting" -> "delivered".equals(nextStatus);
+            default -> false;
+        };
     }
 
     private void populateOrderDisplayFields(Order order) {

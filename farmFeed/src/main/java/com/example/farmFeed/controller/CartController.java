@@ -1,7 +1,9 @@
 package com.example.farmFeed.controller;
 
 import com.example.farmFeed.entity.Cart;
+import com.example.farmFeed.config.SessionIdentity;
 import com.example.farmFeed.service.CartService;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -21,11 +23,27 @@ public class CartController {
     @Autowired
     private CartService cartService;
 
+    @Autowired
+    private SessionIdentity sessionIdentity;
+
+    @ModelAttribute
+    public void authorizeCartAccess(HttpServletRequest request) {
+        sessionIdentity.requireRole(request, "farmer");
+        java.util.regex.Matcher farmerPath = java.util.regex.Pattern
+                .compile(".*/api/cart/farmer/(\\d+)(?:/.*)?")
+                .matcher(request.getRequestURI());
+        if (farmerPath.matches()) {
+            sessionIdentity.requireUser(request, "farmer", Long.valueOf(farmerPath.group(1)));
+        }
+    }
+
     /**
      * POST /api/cart/add - Add item to cart
      */
     @PostMapping("/add")
-    public ResponseEntity<?> addToCart(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<?> addToCart(
+            @RequestBody Map<String, Object> request,
+            HttpServletRequest httpRequest) {
         try {
             logger.info("Adding item to cart");
             logger.info("Request payload: {}", request);
@@ -53,6 +71,11 @@ public class CartController {
             }
             
             Long farmerId = ((Number) request.get("farmerId")).longValue();
+            long authenticatedFarmerId = sessionIdentity.authenticatedUserId(httpRequest, "farmer");
+            if (!Long.valueOf(authenticatedFarmerId).equals(farmerId)) {
+                return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                        .body(Map.of("success", false, "error", "You can only modify your own cart"));
+            }
             Long productId = ((Number) request.get("productId")).longValue();
             Long vendorId = ((Number) request.get("vendorId")).longValue();
             Integer quantity = ((Number) request.get("quantity")).intValue();
@@ -73,6 +96,10 @@ public class CartController {
             logger.error("Invalid number format: {}", e.getMessage());
             return ResponseEntity.badRequest()
                     .body(Map.of("success", false, "error", "Invalid number format in request"));
+        } catch (IllegalArgumentException e) {
+            logger.warn("Cart validation failed: {}", e.getMessage());
+            return ResponseEntity.badRequest()
+                    .body(Map.of("success", false, "error", e.getMessage()));
         } catch (Exception e) {
             logger.error("Error adding to cart: {} - Cause: {}", e.getMessage(), e.getCause(), e);
             e.printStackTrace();
@@ -95,6 +122,10 @@ public class CartController {
                     "count", cartItems.size(),
                     "data", cartItems
             ));
+        } catch (IllegalArgumentException e) {
+            logger.warn("Cart validation failed: {}", e.getMessage());
+            return ResponseEntity.badRequest()
+                    .body(Map.of("success", false, "error", e.getMessage()));
         } catch (Exception e) {
             logger.error("Error fetching cart: {}", e.getMessage());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
@@ -116,6 +147,10 @@ public class CartController {
                     "count", cartDetails.size(),
                     "data", cartDetails
             ));
+        } catch (IllegalArgumentException e) {
+            logger.warn("Cart validation failed: {}", e.getMessage());
+            return ResponseEntity.badRequest()
+                    .body(Map.of("success", false, "error", e.getMessage()));
         } catch (Exception e) {
             logger.error("Error fetching cart details: {}", e.getMessage());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
@@ -136,6 +171,10 @@ public class CartController {
                     "success", true,
                     "total", total
             ));
+        } catch (IllegalArgumentException e) {
+            logger.warn("Cart validation failed: {}", e.getMessage());
+            return ResponseEntity.badRequest()
+                    .body(Map.of("success", false, "error", e.getMessage()));
         } catch (Exception e) {
             logger.error("Error calculating cart total: {}", e.getMessage());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
@@ -156,6 +195,10 @@ public class CartController {
                     "success", true,
                     "itemCount", count
             ));
+        } catch (IllegalArgumentException e) {
+            logger.warn("Cart validation failed: {}", e.getMessage());
+            return ResponseEntity.badRequest()
+                    .body(Map.of("success", false, "error", e.getMessage()));
         } catch (Exception e) {
             logger.error("Error fetching cart count: {}", e.getMessage());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
@@ -169,7 +212,8 @@ public class CartController {
     @PutMapping("/{cartId}/quantity")
     public ResponseEntity<?> updateQuantity(
             @PathVariable Long cartId,
-            @RequestBody Map<String, Integer> request) {
+            @RequestBody Map<String, Integer> request,
+            HttpServletRequest httpRequest) {
         try {
             logger.info("Updating quantity for cart item: {}", cartId);
             
@@ -179,7 +223,8 @@ public class CartController {
                         .body(Map.of("success", false, "error", "Invalid quantity"));
             }
             
-            Cart updatedCart = cartService.updateQuantity(cartId, quantity);
+            long farmerId = sessionIdentity.authenticatedUserId(httpRequest, "farmer");
+            Cart updatedCart = cartService.updateQuantity(farmerId, cartId, quantity);
             
             if (updatedCart == null) {
                 return ResponseEntity.status(HttpStatus.NOT_FOUND)
@@ -191,6 +236,10 @@ public class CartController {
                     "message", "Quantity updated",
                     "data", updatedCart
             ));
+        } catch (IllegalArgumentException e) {
+            logger.warn("Cart validation failed: {}", e.getMessage());
+            return ResponseEntity.badRequest()
+                    .body(Map.of("success", false, "error", e.getMessage()));
         } catch (Exception e) {
             logger.error("Error updating quantity: {}", e.getMessage());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
@@ -202,16 +251,26 @@ public class CartController {
      * DELETE /api/cart/{cartId} - Remove item from cart
      */
     @DeleteMapping("/{cartId}")
-    public ResponseEntity<?> removeFromCart(@PathVariable Long cartId) {
+    public ResponseEntity<?> removeFromCart(
+            @PathVariable Long cartId,
+            HttpServletRequest request) {
         try {
             logger.info("Removing item from cart: {}", cartId);
             
-            cartService.removeFromCart(cartId);
+            long farmerId = sessionIdentity.authenticatedUserId(request, "farmer");
+            if (!cartService.removeFromCart(farmerId, cartId)) {
+                return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                        .body(Map.of("success", false, "error", "Cart item not found"));
+            }
             
             return ResponseEntity.ok(Map.of(
                     "success", true,
                     "message", "Item removed from cart"
             ));
+        } catch (IllegalArgumentException e) {
+            logger.warn("Cart validation failed: {}", e.getMessage());
+            return ResponseEntity.badRequest()
+                    .body(Map.of("success", false, "error", e.getMessage()));
         } catch (Exception e) {
             logger.error("Error removing from cart: {}", e.getMessage());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
@@ -235,6 +294,10 @@ public class CartController {
                     "success", true,
                     "message", "Product removed from cart"
             ));
+        } catch (IllegalArgumentException e) {
+            logger.warn("Cart validation failed: {}", e.getMessage());
+            return ResponseEntity.badRequest()
+                    .body(Map.of("success", false, "error", e.getMessage()));
         } catch (Exception e) {
             logger.error("Error removing product from cart: {}", e.getMessage());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
@@ -256,6 +319,10 @@ public class CartController {
                     "success", true,
                     "message", "Cart cleared successfully"
             ));
+        } catch (IllegalArgumentException e) {
+            logger.warn("Cart validation failed: {}", e.getMessage());
+            return ResponseEntity.badRequest()
+                    .body(Map.of("success", false, "error", e.getMessage()));
         } catch (Exception e) {
             logger.error("Error clearing cart: {}", e.getMessage());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)

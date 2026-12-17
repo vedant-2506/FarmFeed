@@ -26,7 +26,7 @@ We will deploy the Spring Boot application to **Render**.
 
 1.  **Connect GitHub**: Go to [render.com](https://render.com/), create a **New Web Service**, and connect your repository: `https://github.com/vedant-2506/FarmFeed`.
 2.  **Configure Build**:
-    *   **Runtime**: Java
+    *   **Runtime**: Java 25
     *   **Build Command**: `./mvnw clean package -DskipTests`
     *   **Start Command**: `java -jar target/farmfeed-1.0.0.jar`
 3.  **Environment Variables**: Add these in the "Environment" tab:

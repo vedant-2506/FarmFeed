@@ -44,8 +44,7 @@ public class Product {
     private Double price;
 
     @NotBlank(message = "Description is required")
-    @Lob
-    @Column(name = "description", nullable = false)
+    @Column(name = "description", nullable = false, columnDefinition = "TEXT")
     private String description;
 
     @Column(name = "image_url", length = 2000)

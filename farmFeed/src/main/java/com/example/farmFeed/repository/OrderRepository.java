@@ -1,7 +1,9 @@
 package com.example.farmFeed.repository;
 
 import com.example.farmFeed.entity.Order;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -10,6 +12,10 @@ import java.util.List;
 
 @Repository
 public interface OrderRepository extends JpaRepository<Order, Long> {
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT o FROM Order o WHERE o.id = :orderId")
+    java.util.Optional<Order> findByIdForUpdate(@Param("orderId") Long orderId);
 
     List<Order> findByFarmerId(Long farmerId);
 
@@ -20,7 +26,20 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
     @Query("SELECT o FROM Order o WHERE o.farmerId = :farmerId ORDER BY o.orderDate DESC")
     List<Order> getOrderHistoryByFarmer(@Param("farmerId") Long farmerId);
 
-    @Query("SELECT o FROM Order o WHERE (o.vendorId = :vendorId OR o.vendorId IS NULL) AND o.status = 'pending' ORDER BY o.orderDate DESC")
+    @Query("""
+            SELECT o FROM Order o
+            WHERE o.status = 'pending'
+              AND (o.vendorId = :vendorId OR (
+                o.vendorId IS NULL
+                AND EXISTS (
+                    SELECT inventory.id FROM VendorInventory inventory
+                    WHERE inventory.vendorId = :vendorId
+                      AND inventory.fertilizerId = o.productId
+                      AND inventory.isActive = true
+                )
+              ))
+            ORDER BY o.orderDate DESC
+            """)
     List<Order> getPendingOrdersForVendor(@Param("vendorId") Long vendorId);
 
     @Query("SELECT o FROM Order o WHERE o.vendorId = :vendorId AND o.status = 'delivered' ORDER BY o.deliveryDate DESC")

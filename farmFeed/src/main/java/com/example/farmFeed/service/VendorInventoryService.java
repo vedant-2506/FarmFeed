@@ -1,9 +1,13 @@
 package com.example.farmFeed.service;
 
 import com.example.farmFeed.entity.VendorInventory;
+import com.example.farmFeed.entity.Product;
+import com.example.farmFeed.entity.Vendor;
 import com.example.farmFeed.repository.VendorInventoryRepository;
+import com.example.farmFeed.repository.VendorRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import java.util.List;
 import java.util.Optional;
 import java.util.Map;
@@ -19,8 +23,81 @@ public class VendorInventoryService {
     @Autowired
     private FertilizerService fertilizerService;
 
+    @Autowired
+    private VendorRepository vendorRepository;
+
+    @Autowired
+    private ProductService productService;
+
+    @Transactional(readOnly = true)
+    public List<Map<String, Object>> getCatalogOffers() {
+        List<Product> products = productService.getAllProducts();
+        List<VendorInventory> activeInventory = repository.findByIsActiveTrue();
+
+        Map<Long, List<VendorInventory>> inventoryByProduct = new HashMap<>();
+        for (VendorInventory inventory : activeInventory) {
+            inventoryByProduct.computeIfAbsent(inventory.getFertilizerId(), ignored -> new ArrayList<>())
+                    .add(inventory);
+        }
+
+        List<Long> vendorIds = activeInventory.stream()
+                .map(VendorInventory::getVendorId)
+                .distinct()
+                .toList();
+        Map<Long, Vendor> vendorsById = vendorRepository.findAllById(vendorIds).stream()
+                .collect(java.util.stream.Collectors.toMap(Vendor::getId, vendor -> vendor));
+
+        List<Map<String, Object>> catalog = new ArrayList<>();
+        for (Product product : products) {
+            List<Map<String, Object>> offers = new ArrayList<>();
+            for (VendorInventory inventory : inventoryByProduct.getOrDefault(product.getId(), List.of())) {
+                Vendor vendor = vendorsById.get(inventory.getVendorId());
+                if (vendor == null || !Boolean.TRUE.equals(vendor.getIsActive())) {
+                    continue;
+                }
+
+                Map<String, Object> offer = new HashMap<>();
+                offer.put("vendorId", inventory.getVendorId());
+                offer.put("vendorName", vendor.getShopName());
+                offer.put("price", inventory.getVendorPrice());
+                offer.put("stock", inventory.getQuantityInStock());
+                offers.add(offer);
+            }
+
+            Map<String, Object> item = new HashMap<>();
+            item.put("id", product.getId());
+            item.put("name", product.getName());
+            item.put("description", product.getDescription());
+            item.put("category", product.getCategory());
+            item.put("subcategory", product.getSubcategory());
+            item.put("price", product.getPrice());
+            item.put("stockQuantity", product.getStockQuantity());
+            item.put("imageUrl", product.getImageUrl());
+            item.put("rating", product.getRating());
+            item.put("totalReviews", product.getTotalReviews());
+            item.put("offers", offers);
+            catalog.add(item);
+        }
+
+        return catalog;
+    }
+
+    @Transactional
     public VendorInventory addToInventory(Long vendorId, Long fertilizerId, Double vendorPrice, Integer quantity) {
         try {
+            if (vendorId == null || fertilizerId == null) {
+                throw new IllegalArgumentException("Vendor and product are required");
+            }
+            if (vendorPrice == null || vendorPrice <= 0) {
+                throw new IllegalArgumentException("Vendor price must be greater than zero");
+            }
+            if (quantity == null || quantity < 0) {
+                throw new IllegalArgumentException("Stock quantity cannot be negative");
+            }
+            if (productService.getProductById(fertilizerId).isEmpty()) {
+                throw new IllegalArgumentException("Product not found");
+            }
+
             Optional<VendorInventory> existing = repository.findByVendorIdAndFertilizerId(vendorId, fertilizerId);
 
             if (existing.isPresent()) {
@@ -45,6 +122,7 @@ public class VendorInventoryService {
         }
     }
 
+    @Transactional(readOnly = true)
     public List<Map<String, Object>> getVendorInventory(Long vendorId) {
         try {
             List<VendorInventory> items = repository.findByVendorIdAndIsActiveTrue(vendorId);
@@ -90,8 +168,19 @@ public class VendorInventoryService {
         }
     }
 
+    @Transactional
     public VendorInventory updateInventoryItem(Long vendorId, Long fertilizerId, Double newPrice, Integer newQuantity) {
         try {
+            if (newPrice != null && newPrice <= 0) {
+                throw new IllegalArgumentException("Vendor price must be greater than zero");
+            }
+            if (newQuantity != null && newQuantity < 0) {
+                throw new IllegalArgumentException("Stock quantity cannot be negative");
+            }
+            if (newPrice == null && newQuantity == null) {
+                throw new IllegalArgumentException("At least one inventory value is required");
+            }
+
             Optional<VendorInventory> item = repository.findByVendorIdAndFertilizerId(vendorId, fertilizerId);
 
             if (item.isEmpty()) {
@@ -108,6 +197,7 @@ public class VendorInventoryService {
         }
     }
 
+    @Transactional
     public boolean removeFromInventory(Long vendorId, Long fertilizerId) {
         try {
             Optional<VendorInventory> item = repository.findByVendorIdAndFertilizerId(vendorId, fertilizerId);

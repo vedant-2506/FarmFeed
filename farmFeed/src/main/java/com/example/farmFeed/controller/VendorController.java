@@ -6,6 +6,8 @@ import org.springframework.web.bind.annotation.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import jakarta.servlet.http.HttpServletRequest;
+import com.example.farmFeed.config.SessionIdentity;
 import com.example.farmFeed.entity.Vendor;
 import com.example.farmFeed.service.VendorService;
 import java.util.Optional;
@@ -21,6 +23,20 @@ public class VendorController {
 
     @Autowired
     private VendorService service;
+
+    @Autowired
+    private SessionIdentity sessionIdentity;
+
+    @ModelAttribute
+    public void authorizeVendorData(HttpServletRequest request) {
+        String path = request.getRequestURI();
+        if (path.matches(".*/api/shopkeeper/\\d+")) {
+            Long vendorId = Long.valueOf(path.substring(path.lastIndexOf('/') + 1));
+            sessionIdentity.requireUser(request, "vendor", vendorId);
+        } else if (path.endsWith("/api/shopkeeper/reset-password")) {
+            sessionIdentity.requireRole(request, "vendor");
+        }
+    }
 
     @PostMapping("/register")
     public ResponseEntity<?> register(@RequestBody Vendor vendor) {
@@ -57,7 +73,9 @@ public class VendorController {
      * POST /api/shopkeeper/login - Login vendor with email and password
      */
     @PostMapping("/login")
-    public ResponseEntity<?> login(@RequestBody Map<String, String> credentials) {
+    public ResponseEntity<?> login(
+            @RequestBody Map<String, String> credentials,
+            HttpServletRequest request) {
         try {
             String email = credentials.get("email");
             String password = credentials.get("password");
@@ -74,6 +92,7 @@ public class VendorController {
 
             if (vendor.isPresent()) {
                 Vendor v = vendor.get();
+                sessionIdentity.establish(request, "vendor", v.getId());
                 logger.info("Login successful for vendor email: {}", email);
                 return ResponseEntity.ok(Map.of(
                     "success", true,
@@ -133,7 +152,9 @@ public class VendorController {
      * POST /api/shopkeeper/reset-password - Reset vendor password
      */
     @PostMapping("/reset-password")
-    public ResponseEntity<?> resetPassword(@RequestBody Map<String, String> request) {
+    public ResponseEntity<?> resetPassword(
+            @RequestBody Map<String, String> request,
+            HttpServletRequest httpRequest) {
         try {
             String email = request.get("email");
             String newPassword = request.get("password");
@@ -143,13 +164,18 @@ public class VendorController {
                     .body(Map.of("success", false, "error", "Email and password required"));
             }
 
-            Optional<Vendor> vendor = service.findByEmail(email);
+            long vendorId = sessionIdentity.authenticatedUserId(httpRequest, "vendor");
+            Optional<Vendor> vendor = service.findById(vendorId);
             if (vendor.isEmpty()) {
                 return ResponseEntity.badRequest()
                     .body(Map.of("success", false, "error", "Vendor not found"));
             }
 
             Vendor v = vendor.get();
+            if (email != null && !email.equalsIgnoreCase(v.getEmail())) {
+                return ResponseEntity.status(403)
+                    .body(Map.of("success", false, "error", "You can only change your own password"));
+            }
             v.setPassword(newPassword);
             service.register(v);
 

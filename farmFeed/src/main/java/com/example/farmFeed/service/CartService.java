@@ -2,9 +2,13 @@ package com.example.farmFeed.service;
 
 import com.example.farmFeed.entity.Cart;
 import com.example.farmFeed.entity.Product;
+import com.example.farmFeed.entity.Vendor;
+import com.example.farmFeed.entity.VendorInventory;
 import com.example.farmFeed.repository.CartRepository;
 import com.example.farmFeed.repository.ProductRepository;
 import com.example.farmFeed.repository.FertilizerRepository;
+import com.example.farmFeed.repository.VendorInventoryRepository;
+import com.example.farmFeed.repository.VendorRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -28,19 +32,42 @@ public class CartService {
     @Autowired
     private FertilizerRepository fertilizerRepository;
 
+    @Autowired
+    private VendorInventoryRepository vendorInventoryRepository;
+
+    @Autowired
+    private VendorRepository vendorRepository;
+
     /**
      * Add item to cart
      */
     @Transactional
     public Cart addToCart(Long farmerId, Long productId, Long vendorId, Integer quantity) {
         logger.info("Adding product {} to cart for farmer {}", productId, farmerId);
-        
+        if (quantity == null || quantity <= 0) {
+            throw new IllegalArgumentException("Quantity must be greater than 0");
+        }
+        Product product = productRepository.findById(productId)
+                .orElseThrow(() -> new IllegalArgumentException("Product not found"));
+        VendorInventory offer = vendorInventoryRepository
+                .findByVendorIdAndFertilizerIdAndIsActiveTrue(vendorId, productId)
+                .orElseThrow(() -> new IllegalArgumentException("This seller does not currently offer the product"));
+        int availableStock = offer.getQuantityInStock() != null ? offer.getQuantityInStock() : 0;
+
         Optional<Cart> existingCart = cartRepository.findByFarmerIdAndProductIdAndVendorId(farmerId, productId, vendorId);
         
         if (existingCart.isPresent()) {
             Cart cart = existingCart.get();
-            cart.setQuantity(cart.getQuantity() + quantity);
+            int newQuantity = cart.getQuantity() + quantity;
+            if (newQuantity > availableStock) {
+                throw new IllegalArgumentException("Requested quantity (" + newQuantity + ") exceeds available stock (" + availableStock + ")");
+            }
+            cart.setQuantity(newQuantity);
             return cartRepository.save(cart);
+        }
+
+        if (quantity > availableStock) {
+            throw new IllegalArgumentException("Requested quantity (" + quantity + ") exceeds available stock (" + availableStock + ")");
         }
         
         Cart newCart = Cart.builder()
@@ -85,8 +112,16 @@ public class CartService {
                 productMap.put("name", p.getName());
                 productMap.put("description", p.getDescription());
                 productMap.put("category", p.getCategory());
-                productMap.put("price", p.getPrice());
-                productMap.put("stock", p.getStockQuantity());
+                Optional<VendorInventory> offer = vendorInventoryRepository
+                        .findByVendorIdAndFertilizerIdAndIsActiveTrue(item.getVendorId(), item.getProductId());
+                Double unitPrice = offer.map(VendorInventory::getVendorPrice).orElse(0.0);
+                productMap.put("price", unitPrice);
+                productMap.put("stock", offer.map(VendorInventory::getQuantityInStock).orElse(0));
+                productMap.put("vendorId", item.getVendorId());
+                productMap.put("available", offer.isPresent());
+                productMap.put("vendorName", offer.isPresent()
+                        ? vendorRepository.findById(item.getVendorId()).map(Vendor::getShopName).orElse("Seller")
+                        : "Unavailable seller");
                 productMap.put("rating", p.getRating());
                 productMap.put("total_reviews", p.getTotalReviews());
                 productMap.put("image_url", p.getImageUrl());
@@ -102,7 +137,7 @@ public class CartService {
                 
                 cartDetail.put("product", productMap);
                 cartDetail.put("quantity", item.getQuantity());
-                cartDetail.put("subtotal", p.getPrice() * item.getQuantity());
+                cartDetail.put("subtotal", unitPrice * item.getQuantity());
                 cartDetails.add(cartDetail);
             }
         }
@@ -114,12 +149,25 @@ public class CartService {
      * Update quantity
      */
     @Transactional
-    public Cart updateQuantity(Long cartId, Integer quantity) {
+    public Cart updateQuantity(Long farmerId, Long cartId, Integer quantity) {
         logger.info("Updating quantity for cart item: {}", cartId);
+        if (quantity == null || quantity <= 0) {
+            throw new IllegalArgumentException("Quantity must be greater than 0");
+        }
         
         Optional<Cart> cart = cartRepository.findById(cartId);
         if (cart.isPresent()) {
             Cart c = cart.get();
+            if (!farmerId.equals(c.getFarmerId())) {
+                return null;
+            }
+            VendorInventory offer = vendorInventoryRepository
+                    .findByVendorIdAndFertilizerIdAndIsActiveTrue(c.getVendorId(), c.getProductId())
+                    .orElseThrow(() -> new IllegalArgumentException("This seller no longer offers the product"));
+            int availableStock = offer.getQuantityInStock() != null ? offer.getQuantityInStock() : 0;
+            if (quantity > availableStock) {
+                throw new IllegalArgumentException("Requested quantity (" + quantity + ") exceeds available stock (" + availableStock + ")");
+            }
             c.setQuantity(quantity);
             return cartRepository.save(c);
         }
@@ -131,9 +179,14 @@ public class CartService {
      * Remove item from cart
      */
     @Transactional
-    public void removeFromCart(Long cartId) {
+    public boolean removeFromCart(Long farmerId, Long cartId) {
         logger.info("Removing item from cart: {}", cartId);
+        Optional<Cart> cart = cartRepository.findById(cartId);
+        if (cart.isEmpty() || !farmerId.equals(cart.get().getFarmerId())) {
+            return false;
+        }
         cartRepository.deleteById(cartId);
+        return true;
     }
 
     /**
@@ -167,7 +220,11 @@ public class CartService {
         for (Cart item : cartItems) {
             Optional<Product> product = productRepository.findById(item.getProductId());
             if (product.isPresent()) {
-                total += product.get().getPrice() * item.getQuantity();
+                double unitPrice = vendorInventoryRepository
+                        .findByVendorIdAndFertilizerIdAndIsActiveTrue(item.getVendorId(), item.getProductId())
+                        .map(VendorInventory::getVendorPrice)
+                        .orElseThrow(() -> new IllegalArgumentException("A cart item is no longer available"));
+                total += unitPrice * item.getQuantity();
             }
         }
         

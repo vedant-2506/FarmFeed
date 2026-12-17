@@ -21,7 +21,7 @@ public interface ProductRepository extends JpaRepository<Product, Long> {
 
     List<Product> findByNameContainingIgnoreCase(String keyword);
 
-    @Query("SELECT p FROM Product p WHERE LOWER(p.name) LIKE LOWER(CONCAT('%', :keyword, '%')) OR LOWER(p.description) LIKE LOWER(CONCAT('%', :keyword, '%')) OR LOWER(COALESCE(p.category, '')) LIKE LOWER(CONCAT('%', :keyword, '%'))")
+    @Query("SELECT p FROM Product p WHERE LOWER(p.name) LIKE LOWER(CONCAT('%', :keyword, '%')) OR LOWER(CAST(p.description AS string)) LIKE LOWER(CONCAT('%', :keyword, '%')) OR LOWER(COALESCE(p.category, '')) LIKE LOWER(CONCAT('%', :keyword, '%'))")
     List<Product> smartSearch(@Param("keyword") String keyword);
 
     @Query("SELECT p FROM Product p WHERE LOWER(p.category) = LOWER(:category) AND COALESCE(p.rating, 0) >= :minRating ORDER BY COALESCE(p.rating, 0) DESC, p.name ASC")

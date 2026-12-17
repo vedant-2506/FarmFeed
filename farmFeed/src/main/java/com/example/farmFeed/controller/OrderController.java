@@ -1,7 +1,9 @@
 package com.example.farmFeed.controller;
 
 import com.example.farmFeed.entity.Order;
+import com.example.farmFeed.config.SessionIdentity;
 import com.example.farmFeed.service.OrderService;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -21,13 +23,49 @@ public class OrderController {
     @Autowired
     private OrderService orderService;
 
+    @Autowired
+    private SessionIdentity sessionIdentity;
+
+    @ModelAttribute
+    public void authorizeOrderRoute(HttpServletRequest request) {
+        String path = request.getRequestURI();
+        java.util.regex.Matcher farmerPath = java.util.regex.Pattern
+                .compile(".*/api/orders/farmer/(\\d+)(?:/.*)?")
+                .matcher(path);
+        if (farmerPath.matches()) {
+            sessionIdentity.requireUser(request, "farmer", Long.valueOf(farmerPath.group(1)));
+            return;
+        }
+
+        java.util.regex.Matcher vendorPath = java.util.regex.Pattern
+                .compile(".*/api/orders/vendor/(\\d+)(?:/.*)?")
+                .matcher(path);
+        if (vendorPath.matches()) {
+            sessionIdentity.requireUser(request, "vendor", Long.valueOf(vendorPath.group(1)));
+            return;
+        }
+
+        if (path.matches(".*/api/orders/admin(?:/.*)?")
+                || path.matches(".*/api/orders/\\d+/(?:status|pay)")) {
+            sessionIdentity.requireRole(request, "admin");
+        } else if (path.matches(".*/api/orders/(?:place)?")
+                || path.matches(".*/api/orders/\\d+/cancel")) {
+            sessionIdentity.requireRole(request, "farmer");
+        } else if (path.matches(".*/api/orders/\\d+/(?:accept|accept-vendor|reject|ship|deliver|tracking)")) {
+            sessionIdentity.requireRole(request, "vendor");
+        }
+    }
+
     /**
      * POST /api/orders - Create new order
      */
     @PostMapping
-    public ResponseEntity<?> createOrder(@RequestBody Order order) {
+    public ResponseEntity<?> createOrder(
+            @RequestBody Order order,
+            HttpServletRequest request) {
         try {
-            logger.info("Creating new order for farmer: {}", order.getFarmerId());
+            order.setFarmerId(sessionIdentity.authenticatedUserId(request, "farmer"));
+            logger.info("Creating new order for authenticated farmer");
             
             Order createdOrder = orderService.createOrder(order);
             
@@ -37,6 +75,8 @@ public class OrderController {
                     "orderId", createdOrder.getId(),
                     "data", createdOrder
             ));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("success", false, "error", e.getMessage()));
         } catch (Exception e) {
             logger.error("Error creating order: {}", e.getMessage());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
@@ -48,15 +88,33 @@ public class OrderController {
      * GET /api/orders/{id} - Get order details
      */
     @GetMapping("/{id}")
-    public ResponseEntity<?> getOrderById(@PathVariable Long id) {
+    public ResponseEntity<?> getOrderById(
+            @PathVariable Long id,
+            HttpServletRequest request) {
         try {
             logger.info("Fetching order: {}", id);
             Optional<Order> order = orderService.getOrderById(id);
             
             if (order.isPresent()) {
+                Order found = order.get();
+                boolean authorized = sessionIdentity.hasRole(request, "admin")
+                        || (sessionIdentity.hasRole(request, "farmer")
+                            && sessionIdentity.authenticatedUserId(request, "farmer") == found.getFarmerId())
+                        || (found.getVendorId() != null
+                            && sessionIdentity.hasRole(request, "vendor")
+                            && sessionIdentity.authenticatedUserId(request, "vendor") == found.getVendorId());
+                if (!authorized) {
+                    HttpStatus status = sessionIdentity.hasRole(request, "farmer")
+                            || sessionIdentity.hasRole(request, "vendor")
+                            || sessionIdentity.hasRole(request, "admin")
+                            ? HttpStatus.FORBIDDEN
+                            : HttpStatus.UNAUTHORIZED;
+                    return ResponseEntity.status(status)
+                            .body(Map.of("success", false, "error", "You cannot access this order"));
+                }
                 return ResponseEntity.ok(Map.of(
                         "success", true,
-                        "data", order.get()
+                        "data", found
                 ));
             }
             
@@ -181,6 +239,8 @@ public class OrderController {
                     "message", "Order status updated",
                     "data", updatedOrder
             ));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("success", false, "error", e.getMessage()));
         } catch (Exception e) {
             logger.error("Error updating order status: {}", e.getMessage());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
@@ -194,7 +254,8 @@ public class OrderController {
     @PutMapping("/{id}/tracking")
     public ResponseEntity<?> updateTrackingNumber(
             @PathVariable Long id,
-            @RequestBody Map<String, String> request) {
+            @RequestBody Map<String, String> request,
+            HttpServletRequest httpRequest) {
         try {
             logger.info("Updating tracking for order: {}", id);
             
@@ -204,7 +265,8 @@ public class OrderController {
                         .body(Map.of("success", false, "error", "Tracking number is required"));
             }
             
-            Order updatedOrder = orderService.updateTrackingNumber(id, trackingNumber);
+            long vendorId = sessionIdentity.authenticatedUserId(httpRequest, "vendor");
+            Order updatedOrder = orderService.updateTrackingNumber(id, vendorId, trackingNumber);
             
             if (updatedOrder == null) {
                 return ResponseEntity.status(HttpStatus.NOT_FOUND)
@@ -216,6 +278,8 @@ public class OrderController {
                     "message", "Tracking number updated",
                     "data", updatedOrder
             ));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("success", false, "error", e.getMessage()));
         } catch (Exception e) {
             logger.error("Error updating tracking: {}", e.getMessage());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
@@ -227,11 +291,13 @@ public class OrderController {
      * POST /api/orders/{id}/cancel - Cancel order
      */
     @PostMapping("/{id}/cancel")
-    public ResponseEntity<?> cancelOrder(@PathVariable Long id) {
+    public ResponseEntity<?> cancelOrder(
+            @PathVariable Long id,
+            HttpServletRequest request) {
         try {
             logger.info("Cancelling order: {}", id);
-            
-            Order cancelledOrder = orderService.cancelOrder(id);
+            long farmerId = sessionIdentity.authenticatedUserId(request, "farmer");
+            Order cancelledOrder = orderService.cancelOrder(farmerId, id);
             
             if (cancelledOrder == null) {
                 return ResponseEntity.status(HttpStatus.NOT_FOUND)
@@ -243,6 +309,8 @@ public class OrderController {
                     "message", "Order cancelled successfully",
                     "data", cancelledOrder
             ));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("success", false, "error", e.getMessage()));
         } catch (Exception e) {
             logger.error("Error cancelling order: {}", e.getMessage());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
@@ -347,29 +415,36 @@ public class OrderController {
 
     /**
      * POST /api/orders/place - Farmer places order(s) from cart
-     * Creates one order per vendor if cart has items from multiple vendors
+     * Creates one order per cart line, assigned to that line's seller
      * Request body should contain: farmerId, deliveryAddress, paymentMethod, cartItems
      */
     @PostMapping("/place")
-    public ResponseEntity<?> placeOrdersFromCart(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<?> placeOrdersFromCart(
+            @RequestBody Map<String, Object> request,
+            HttpServletRequest httpRequest) {
         try {
             logger.info("Processing order placement from cart");
             
-            Long farmerId = ((Number) request.get("farmerId")).longValue();
-            String deliveryAddress = (String) request.get("deliveryAddress");
+            Long farmerId = sessionIdentity.authenticatedUserId(httpRequest, "farmer");
+            String fullName = request.get("fullName") instanceof String value ? value.trim() : "";
+            String phone = request.get("phone") instanceof String value ? value.trim() : "";
+            String streetAddress = request.get("streetAddress") instanceof String value ? value.trim() : "";
+            String city = request.get("city") instanceof String value ? value.trim() : "";
+            String state = request.get("state") instanceof String value ? value.trim() : "";
+            String postalCode = request.get("postalCode") instanceof String value ? value.trim() : "";
             String paymentMethod = (String) request.get("paymentMethod");
-            
-            @SuppressWarnings("unchecked")
-            List<Map<String, Object>> cartItems = (List<Map<String, Object>>) request.get("cartItems");
-            
-            if (farmerId == null || deliveryAddress == null || deliveryAddress.isEmpty() || cartItems == null || cartItems.isEmpty()) {
+            if (fullName.isBlank() || !phone.matches("\\d{10}") || streetAddress.isBlank()
+                    || city.isBlank() || state.isBlank() || !postalCode.matches("\\d{6}")) {
                 return ResponseEntity.badRequest()
-                        .body(Map.of("success", false, "error", "Farmer ID, delivery address, and cart items are required"));
+                        .body(Map.of("success", false, "error", "Valid delivery details are required"));
             }
-            
-            Map<String, Object> result = orderService.createOrdersFromCart(farmerId, deliveryAddress, paymentMethod, cartItems);
+            String deliveryAddress = streetAddress + ", " + city + ", " + state + " " + postalCode;
+            Map<String, Object> result = orderService.createOrdersFromCart(
+                    farmerId, deliveryAddress, paymentMethod, fullName, phone);
             
             return ResponseEntity.status(HttpStatus.CREATED).body(result);
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("success", false, "error", e.getMessage()));
         } catch (Exception e) {
             logger.error("Error placing orders: {}", e.getMessage());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
@@ -384,21 +459,12 @@ public class OrderController {
     @PostMapping("/{id}/accept")
     public ResponseEntity<?> acceptOrder(
             @PathVariable Long id,
-            @RequestBody(required = false) Map<String, Object> request) {
+            @RequestBody(required = false) Map<String, Object> request,
+            HttpServletRequest httpRequest) {
         try {
             logger.info("Vendor accepting order: {}", id);
-
-            Long vendorId = null;
-            if (request != null && request.get("vendorId") instanceof Number number) {
-                vendorId = number.longValue();
-            }
-
-            Order acceptedOrder;
-            if (vendorId != null) {
-                acceptedOrder = orderService.acceptOrderByVendor(id, vendorId);
-            } else {
-                acceptedOrder = orderService.updateOrderStatus(id, "shifting");
-            }
+            long vendorId = sessionIdentity.authenticatedUserId(httpRequest, "vendor");
+            Order acceptedOrder = orderService.acceptOrderByVendor(id, vendorId);
             
             if (acceptedOrder == null) {
                 return ResponseEntity.status(HttpStatus.NOT_FOUND)
@@ -410,6 +476,8 @@ public class OrderController {
                     "message", "Order accepted successfully",
                     "data", acceptedOrder
             ));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("success", false, "error", e.getMessage()));
         } catch (Exception e) {
             logger.error("Error accepting order: {}", e.getMessage());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
@@ -422,11 +490,13 @@ public class OrderController {
      * Updates status from PENDING to REJECTED
      */
     @PostMapping("/{id}/reject")
-    public ResponseEntity<?> rejectOrder(@PathVariable Long id) {
+    public ResponseEntity<?> rejectOrder(
+            @PathVariable Long id,
+            HttpServletRequest request) {
         try {
             logger.info("Vendor rejecting order: {}", id);
-            
-            Order rejectedOrder = orderService.updateOrderStatus(id, "rejected");
+            long vendorId = sessionIdentity.authenticatedUserId(request, "vendor");
+            Order rejectedOrder = orderService.rejectOrderByVendor(id, vendorId);
             
             if (rejectedOrder == null) {
                 return ResponseEntity.status(HttpStatus.NOT_FOUND)
@@ -438,6 +508,8 @@ public class OrderController {
                     "message", "Order rejected successfully",
                     "data", rejectedOrder
             ));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("success", false, "error", e.getMessage()));
         } catch (Exception e) {
             logger.error("Error rejecting order: {}", e.getMessage());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
@@ -453,7 +525,8 @@ public class OrderController {
     @PostMapping("/{id}/ship")
     public ResponseEntity<?> shipOrder(
             @PathVariable Long id,
-            @RequestBody Map<String, String> request) {
+            @RequestBody Map<String, String> request,
+            HttpServletRequest httpRequest) {
         try {
             logger.info("Shipping order: {}", id);
             
@@ -463,7 +536,8 @@ public class OrderController {
                         .body(Map.of("success", false, "error", "Tracking number is required for shipment"));
             }
             
-            Order shippedOrder = orderService.updateTrackingNumber(id, trackingNumber);
+            long vendorId = sessionIdentity.authenticatedUserId(httpRequest, "vendor");
+            Order shippedOrder = orderService.updateTrackingNumber(id, vendorId, trackingNumber);
             
             if (shippedOrder == null) {
                 return ResponseEntity.status(HttpStatus.NOT_FOUND)
@@ -476,6 +550,8 @@ public class OrderController {
                     "trackingNumber", trackingNumber,
                     "data", shippedOrder
             ));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("success", false, "error", e.getMessage()));
         } catch (Exception e) {
             logger.error("Error shipping order: {}", e.getMessage());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
@@ -488,11 +564,13 @@ public class OrderController {
      * Status changes from SHIPPED to DELIVERED
      */
     @PostMapping("/{id}/deliver")
-    public ResponseEntity<?> deliverOrder(@PathVariable Long id) {
+    public ResponseEntity<?> deliverOrder(
+            @PathVariable Long id,
+            HttpServletRequest request) {
         try {
             logger.info("Marking order as delivered: {}", id);
-            
-            Order deliveredOrder = orderService.updateOrderStatus(id, "delivered");
+            long vendorId = sessionIdentity.authenticatedUserId(request, "vendor");
+            Order deliveredOrder = orderService.deliverOrderByVendor(id, vendorId);
             
             if (deliveredOrder == null) {
                 return ResponseEntity.status(HttpStatus.NOT_FOUND)
@@ -504,6 +582,8 @@ public class OrderController {
                     "message", "Order marked as delivered",
                     "data", deliveredOrder
             ));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("success", false, "error", e.getMessage()));
         } catch (Exception e) {
             logger.error("Error marking order as delivered: {}", e.getMessage());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
@@ -540,16 +620,11 @@ public class OrderController {
     @PostMapping("/{id}/accept-vendor")
     public ResponseEntity<?> acceptOrderByVendor(
             @PathVariable Long id,
-            @RequestBody Map<String, Object> request) {
+            @RequestBody(required = false) Map<String, Object> request,
+            HttpServletRequest httpRequest) {
         try {
             logger.info("Vendor accepting order: {}", id);
-            
-            Long vendorId = ((Number) request.get("vendorId")).longValue();
-            
-            if (vendorId == null) {
-                return ResponseEntity.badRequest()
-                        .body(Map.of("success", false, "error", "Vendor ID is required"));
-            }
+            long vendorId = sessionIdentity.authenticatedUserId(httpRequest, "vendor");
             
             Order acceptedOrder = orderService.acceptOrderByVendor(id, vendorId);
             
@@ -563,6 +638,8 @@ public class OrderController {
                     "message", "Order accepted successfully",
                     "data", acceptedOrder
             ));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("success", false, "error", e.getMessage()));
         } catch (Exception e) {
             logger.error("Error accepting order: {}", e.getMessage());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)

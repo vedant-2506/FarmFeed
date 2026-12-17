@@ -37,7 +37,7 @@ FarmFeed is a web-based agricultural marketplace built to connect **Farmers**, *
 ### Backend
 | Technology | Version | Purpose |
 |---|---|---|
-| Java | 21 | Core Backend Language |
+| Java | 25 | Core Backend Language |
 | Spring Boot | 3.3.3 | Application Framework |
 | Spring Data JPA | — | Database ORM |
 | Spring Security | — | Auth & Role-based Access |

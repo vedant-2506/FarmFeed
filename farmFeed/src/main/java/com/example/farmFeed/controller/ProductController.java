@@ -4,6 +4,8 @@ import com.example.farmFeed.entity.Product;
 import com.example.farmFeed.entity.Rating;
 import com.example.farmFeed.service.ProductService;
 import com.example.farmFeed.service.VendorInventoryService;
+import com.example.farmFeed.config.SessionIdentity;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -14,6 +16,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import jakarta.validation.Valid;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -33,6 +36,25 @@ public class ProductController {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private SessionIdentity sessionIdentity;
+
+    @ModelAttribute
+    public void authorizeProductChanges(HttpServletRequest request) {
+        String path = request.getRequestURI();
+        String method = request.getMethod();
+        if ("POST".equals(method) && path.endsWith("/api/products/bulk")) {
+            sessionIdentity.requireRole(request, "admin");
+        } else if ("POST".equals(method) && path.matches(".*/api/products/\\d+/rating")) {
+            sessionIdentity.requireRole(request, "farmer");
+        } else if ("POST".equals(method) && path.endsWith("/api/products")) {
+            sessionIdentity.requireAnyRole(request, "vendor", "admin");
+        } else if (("PUT".equals(method) || "DELETE".equals(method))
+                && path.matches(".*/api/products/\\d+")) {
+            sessionIdentity.requireRole(request, "admin");
+        }
+    }
 
     /**
      * GET /api/health - Health check endpoint for debugging database connectivity
@@ -82,6 +104,22 @@ public class ProductController {
             logger.error("Error fetching products: {}", e.getMessage());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                     .body(Map.of("success", false, "error", e.getMessage()));
+        }
+    }
+
+    @GetMapping("/catalog")
+    public ResponseEntity<?> getCatalogWithVendorOffers() {
+        try {
+            List<Map<String, Object>> catalog = vendorInventoryService.getCatalogOffers();
+            return ResponseEntity.ok(Map.of(
+                    "success", true,
+                    "count", catalog.size(),
+                    "data", catalog
+            ));
+        } catch (Exception e) {
+            logger.error("Error fetching product offers: {}", e.getMessage(), e);
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(Map.of("success", false, "error", "Could not load product offers"));
         }
     }
 

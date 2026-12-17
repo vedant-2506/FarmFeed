@@ -161,36 +161,11 @@
 </head>
 
 <body>
-<<<<<<< HEAD
-  <!-- Navbar -->
-  <nav class="navbar navbar-expand-lg sticky-top">
-    <div class="container-fluid">
-      <a class="navbar-brand" href="#" onclick="return false;">
-        <img src="logo.png" alt="FarmFeed Logo" onerror="this.style.display='none'">
-        <span>FarmFeed</span>
-      </a>
-      <span class="navbar-text fw-bold text-primary">
-        <i class="bi bi-shield-lock"></i> Admin Panel - <span id="adminUsername">Admin</span>
-      </span>
-      <ul class="navbar-nav ms-auto">
-        <li class="nav-item me-2">
-          <a href="AdminSignup.html" class="btn btn-outline-primary btn-sm">
-            <i class="bi bi-person-plus"></i> Add New Admin
-          </a>
-        </li>
-        <li class="nav-item">
-          <a href="#" onclick="logout(); return false;" class="btn btn-outline-danger btn-sm" style="color: #dc3545 !important; border-color: #dc3545 !important;">
-            <i class="bi bi-box-arrow-right"></i> Logout
-          </a>
-        </li>
-      </ul>
-=======
   <!-- Sidebar -->
   <div class="sidebar">
     <div class="sidebar-header">
       <img src="logo.png" alt="FarmFeed Logo">
       <h5 class="mb-0 fw-bold text-success">Admin Panel</h5>
->>>>>>> 80581568b497d44057ac1e76cfd3dc0e15879263
     </div>
     <div class="nav flex-column mt-4">
       <a href="#" class="nav-link active" data-section="overview">
@@ -500,18 +475,19 @@
       document.getElementById("adminNameDisplay").textContent = adminName || "Admin";
     }
 
-    function logout() {
-<<<<<<< HEAD
+    async function logout() {
+      try {
+        await fetch(`${API_URL}/api/auth/logout`, { method: "POST" });
+      } catch (error) {
+        console.error("Could not end the server session:", error);
+      }
       localStorage.removeItem("admin_session");
       localStorage.removeItem("admin_username");
-      Toast.success("Logged out successfully");
+      localStorage.removeItem("admin_id");
+      if (window.Toast) Toast.success("Logged out successfully");
       setTimeout(() => {
         window.location.href = "AdminLogin.html";
       }, 1000);
-=======
-      localStorage.clear();
-      window.location.href = "AdminLogin.html";
->>>>>>> 80581568b497d44057ac1e76cfd3dc0e15879263
     }
 
     function setupNavigation() {
@@ -766,7 +742,6 @@
       }).join("");
     }
 
-<<<<<<< HEAD
     async function viewVendorDetails(vendorId) {
       try {
         const res = await fetch(`${BASE_URL}/api/admin/vendor/${vendorId}/inventory`);
@@ -837,7 +812,9 @@
       } catch (err) {
         console.error("Error:", err);
         Toast.error("Error loading inventory details");
-=======
+      }
+    }
+
     function getStatusBadgeClass(status) {
       switch(status?.toLowerCase()) {
         case 'pending': return 'bg-warning text-dark';
@@ -845,7 +822,6 @@
         case 'delivered': return 'bg-success';
         case 'rejected': return 'bg-danger';
         default: return 'bg-secondary';
->>>>>>> 80581568b497d44057ac1e76cfd3dc0e15879263
       }
     }
   </script>

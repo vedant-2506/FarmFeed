@@ -1,8 +1,7 @@
 const API_BASE_URL = globalThis.API_BASE_URL || window.API_BASE_URL || window.location.origin;
-const FERTILIZER_API = `${API_BASE_URL}/api/products`;
+const FERTILIZER_API = `${API_BASE_URL}/api/products/catalog`;
 const FERTILIZER_FALLBACK_API = `${API_BASE_URL}/api/fertilizers`;
-const FALLBACK_IMAGE = "https://images.unsplash.com/photo-1592982537447-6f2a6a0b2d8f?w=800&q=80";
-const CACHE_KEY = "farmfeed_products_cache_v2";
+const CACHE_KEY = "farmfeed_products_cache_v4";
 const CACHE_TTL_MS = 5 * 60 * 1000;
 
 const e = React.createElement;
@@ -37,72 +36,127 @@ function normalizeProducts(items) {
   if (!Array.isArray(items)) return [];
 
   return items
-    .map((item, index) => {
+    .map((item) => {
       if (!item) return null;
 
-      const rawId = item.product_id || item.id || (index + 1);
+      const rawId = item.product_id ?? item.id;
+      const numericId = Number(rawId);
+      if (!Number.isSafeInteger(numericId) || numericId <= 0) return null;
       const name = (item.name || item.product_name || "").trim() || `Product #${rawId}`;
       const description = (item.description || item.description_clean || "").trim() || `FarmFeed product #${rawId}`;
       const primaryCat = mapPrimaryCategory(item.category || item.primary_category);
       const subcat = detectSubcategory(name, description, item.subcategory);
-
-      const numericId = typeof rawId === 'number'
-        ? rawId
-        : (() => {
-            const matches = /\d+/.exec(String(rawId));
-            return matches ? Number.parseInt(matches[0], 10) : (index + 1);
-          })();
-
-      const vendorId = 1;
+      const offers = Array.isArray(item.offers)
+        ? item.offers
+            .map((offer) => ({
+              vendorId: Number(offer.vendorId ?? offer.vendor_id),
+              vendorName: String(offer.vendorName ?? offer.vendor_name ?? "Seller"),
+              price: Number(offer.price ?? offer.vendorPrice ?? offer.vendor_price),
+              stock: Number(offer.stock ?? offer.quantityInStock ?? offer.quantity_in_stock ?? 0)
+            }))
+            .filter((offer) => Number.isSafeInteger(offer.vendorId)
+              && offer.vendorId > 0
+              && Number.isFinite(offer.price)
+              && offer.price > 0
+              && Number.isInteger(offer.stock)
+              && offer.stock >= 0)
+            .sort((left, right) => left.price - right.price)
+        : [];
+      const selectedOffer = offers.find((offer) => offer.stock > 0) || offers[0] || null;
 
       return {
         id: numericId,
-        rawId: rawId,
-        name: name,
-        description: description,
-        price: Number(item.price || item.price_inr || 0),
-        stock: Number(item.stock_quantity || item.stock || 0),
-        image: item.imageUrl || item.image_url || item.image_link || item.image || FALLBACK_IMAGE,
+        name,
+        description,
+        price: selectedOffer?.price ?? 0,
+        stock: selectedOffer?.stock ?? 0,
+        image: item.imageUrl || item.image_url || item.image_link || item.image || "",
         primaryCategory: primaryCat,
         subcategory: subcat,
-        rating: item.rating || "4.5",
-        vendorId: vendorId
+        rating: Number(item.rating ?? 0),
+        totalReviews: Number(item.totalReviews ?? item.total_reviews ?? 0),
+        offers,
+        selectedOffer
       };
     })
     .filter(Boolean);
 }
 
-function updateCartCount() {
-  const cart = JSON.parse(localStorage.getItem("cart") || "[]");
-  const total = cart.reduce((sum, item) => sum + (item.qty || item.quantity || 1), 0);
+async function updateCartCount() {
   const badge = document.getElementById("cart-count");
-  if (badge) badge.textContent = String(total);
+  if (!badge) return;
+  const farmerId = localStorage.getItem("farmer_id");
+  const userType = localStorage.getItem("user_type");
+  if (!farmerId || userType !== "farmer") {
+    badge.textContent = "0";
+    return;
+  }
+  try {
+    const res = await fetch(`${API_BASE_URL}/api/cart/farmer/${farmerId}/count`);
+    const data = await res.json();
+    if (res.ok && data.success) {
+      badge.textContent = String(data.itemCount || 0);
+    }
+  } catch (err) {
+    console.warn("Failed to fetch cart count:", err);
+  }
 }
 
-function addToCart(product, quantity = 1) {
-  const cart = JSON.parse(localStorage.getItem("cart") || "[]");
-  const existing = cart.find((item) => item.id === product.id && item.vendor_id === product.vendorId);
+async function addToCart(product, quantity = 1, offer = product.selectedOffer) {
+  const farmerId = localStorage.getItem("farmer_id");
+  const userType = localStorage.getItem("user_type");
 
-  if (existing) {
-    existing.qty = (existing.qty || 1) + quantity;
-  } else {
-    cart.push({
-      id: product.id,
-      name: product.name,
-      price: product.price,
-      img: product.image,
-      qty: quantity,
-      vendor_id: product.vendorId
-    });
+  if (!farmerId || userType !== "farmer") {
+    if (globalThis.Toast) {
+      Toast.warning("Please login as a farmer to add products to cart.");
+    } else {
+      alert("Please login as a farmer to add products to cart.");
+    }
+    setTimeout(() => {
+      window.location.href = "Login.html";
+    }, 1200);
+    return;
+  }
+  if (!offer || !Number.isSafeInteger(offer.vendorId) || offer.stock < quantity) {
+    if (globalThis.Toast) Toast.error("This seller does not have enough stock.");
+    else alert("This seller does not have enough stock.");
+    return;
   }
 
-  localStorage.setItem("cart", JSON.stringify(cart));
-  updateCartCount();
-  
-  if (globalThis.Toast) {
-    Toast.success(`${product.name} added to cart!`);
-  } else {
-    alert(`${product.name} added to cart!`);
+  try {
+    const response = await fetch(`${API_BASE_URL}/api/cart/add`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        farmerId: Number(farmerId),
+        productId: Number(product.id),
+        vendorId: Number(offer.vendorId),
+        quantity: Number(quantity)
+      })
+    });
+    const data = await response.json();
+    if (response.ok && data.success) {
+      await updateCartCount();
+      if (globalThis.Toast) {
+        Toast.success(`${product.name} added to cart!`);
+      } else {
+        alert(`${product.name} added to cart!`);
+      }
+    } else {
+      const msg = data.error || "Could not add product to cart";
+      if (globalThis.Toast) {
+        Toast.error(msg);
+      } else {
+        alert(msg);
+      }
+    }
+  } catch (err) {
+    console.error("Add to cart error:", err);
+    if (globalThis.Toast) {
+      Toast.error("Server error while adding to cart");
+    } else {
+      alert("Server error while adding to cart");
+    }
   }
 }
 
@@ -136,32 +190,33 @@ function readCache() {
 }
 
 function ProductCard({ product, onOpen }) {
-  const [qty, setQty] = React.useState(1);
-
   const handleAdd = (e) => {
     e.stopPropagation();
-    addToCart(product, qty);
+    addToCart(product);
   };
 
-  const inc = (e) => { e.stopPropagation(); setQty(qty + 1); };
-  const dec = (e) => { e.stopPropagation(); if (qty > 1) setQty(qty - 1); };
-
   return e(
-    "div",
+    "article",
     {
       className: "product-card",
       onClick: onOpen,
-      style: { cursor: "pointer" }
+      onKeyDown: (event) => {
+        if (event.target !== event.currentTarget) return;
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          onOpen();
+        }
+      },
+      tabIndex: 0,
+      "aria-label": `View details for ${product.name}`
     },
     // Image
     e(
       "div",
       { className: "product-card-image" },
-      e("img", {
-        src: product.image,
-        alt: product.name,
-        loading: "lazy"
-      })
+      product.image
+        ? e("img", { src: product.image, alt: product.name, loading: "lazy" })
+        : e("span", { className: "text-muted small" }, "No product image")
     ),
     // Body
     e(
@@ -193,30 +248,35 @@ function ProductCard({ product, onOpen }) {
       // Price
       e("div", {
         className: "product-card-price",
-      }, `₹${Number(product.price).toLocaleString("en-IN")}`),
+      }, product.selectedOffer
+        ? `₹${Number(product.price).toLocaleString("en-IN")}`
+        : "No active offer"),
       // Stock
       e("div", {
         className: "product-card-stock",
-      }, `Stock: ${product.stock} units`),
-      
-      // Quantity selector
-      e("div", {
-        className: "d-flex align-items-center justify-content-center gap-2 mb-3 mt-2",
-        onClick: (e) => e.stopPropagation()
-      },
-        e("button", { className: "btn btn-outline-success btn-sm", onClick: dec }, "−"),
-        e("span", { className: "fw-bold px-2" }, qty),
-        e("button", { className: "btn btn-outline-success btn-sm", onClick: inc }, "+")
-      ),
+      }, product.selectedOffer
+        ? `Stock: ${product.stock} units · ${product.selectedOffer.vendorName}`
+        : "No seller currently listed"),
 
-      // Button
+      e(
+        "button",
+        {
+          className: "btn btn-outline-success",
+          onClick: (event) => {
+            event.stopPropagation();
+            onOpen();
+          }
+        },
+        "View Details"
+      ),
       e(
         "button",
         {
           className: "product-card-button",
-          onClick: handleAdd
+          onClick: handleAdd,
+          disabled: !product.selectedOffer || product.stock <= 0
         },
-        "Add to Cart"
+        product.selectedOffer && product.stock > 0 ? "Add to Cart" : "Unavailable"
       )
     )
   );
@@ -229,6 +289,7 @@ function HomeCatalogApp() {
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState("");
   const [selectedProduct, setSelectedProduct] = React.useState(null);
+  const [selectedOfferId, setSelectedOfferId] = React.useState("");
   const [isDetailOpen, setIsDetailOpen] = React.useState(false);
 
   // Get unique primary categories (All, Seed, Crop Production, Crop Nutrition, Other)
@@ -243,6 +304,15 @@ function HomeCatalogApp() {
     const hasOther = products.some(p => !baseCategories.slice(1).includes(p.primaryCategory));
     return hasOther ? [...existingByName, "Other"] : existingByName;
   }, [products]);
+
+  React.useEffect(() => {
+    if (!isDetailOpen) return undefined;
+    const closeOnEscape = (event) => {
+      if (event.key === "Escape") setIsDetailOpen(false);
+    };
+    document.addEventListener("keydown", closeOnEscape);
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  }, [isDetailOpen]);
 
   React.useEffect(() => {
     updateCartCount();
@@ -387,6 +457,7 @@ function HomeCatalogApp() {
             product,
             onOpen: () => {
                 setSelectedProduct(product);
+                setSelectedOfferId(String(product.selectedOffer?.vendorId ?? ""));
                 setIsDetailOpen(true);
             }
           })
@@ -395,11 +466,17 @@ function HomeCatalogApp() {
     });
   }
 
-  // Product detail modal
+  const selectedOffer = selectedProduct?.offers.find(
+    (offer) => String(offer.vendorId) === selectedOfferId
+  ) || selectedProduct?.selectedOffer || null;
+
   const DetailModal = isDetailOpen && selectedProduct && e(
     "div",
     {
       className: "modal d-block",
+      role: "dialog",
+      "aria-modal": "true",
+      "aria-labelledby": "product-detail-title",
       style: { 
         backgroundColor: "rgba(0,0,0,0.5)", 
         display: "flex", 
@@ -427,12 +504,13 @@ function HomeCatalogApp() {
         e(
           "div",
           { className: "modal-header bg-success text-white" },
-          e("h5", { className: "modal-title" }, selectedProduct.name),
+          e("h5", { className: "modal-title", id: "product-detail-title" }, selectedProduct.name),
           e(
             "button",
             { 
               type: "button", 
               className: "btn-close btn-close-white", 
+              "aria-label": "Close product details",
               onClick: () => setIsDetailOpen(false)
             }
           )
@@ -446,12 +524,14 @@ function HomeCatalogApp() {
             e(
               "div",
               { className: "col-md-5 mb-3" },
-              e("img", {
-                src: selectedProduct.image,
-                alt: selectedProduct.name,
-                className: "img-fluid rounded",
-                style: { width: "100%", height: "300px", objectFit: "cover" }
-              })
+              selectedProduct.image
+                ? e("img", {
+                    src: selectedProduct.image,
+                    alt: selectedProduct.name,
+                    className: "img-fluid rounded",
+                    style: { width: "100%", height: "300px", objectFit: "cover" }
+                  })
+                : e("p", { className: "text-muted" }, "No product image available")
             ),
             e(
               "div",
@@ -465,17 +545,36 @@ function HomeCatalogApp() {
               e(
                 "div",
                 { className: "mb-3" },
-                e("h6", { className: "text-muted" }, `Rating: ${selectedProduct.rating} ⭐`)
+                e("h6", { className: "text-muted" }, `Rating: ${selectedProduct.rating} ⭐ (${selectedProduct.totalReviews} reviews)`)
               ),
               e(
                 "div",
                 { className: "mb-3" },
-                e("h4", { className: "text-success" }, `₹${Number(selectedProduct.price).toLocaleString("en-IN")}`)
+                e("h4", { className: "text-success" }, selectedOffer
+                  ? `₹${Number(selectedOffer.price).toLocaleString("en-IN")}`
+                  : "No active seller offer")
+              ),
+              selectedProduct.offers.length > 0 && e(
+                "div",
+                { className: "mb-3" },
+                e("label", { className: "form-label", htmlFor: "product-seller-offer" }, "Seller"),
+                e("select", {
+                  id: "product-seller-offer",
+                  className: "form-select",
+                  value: selectedOffer ? String(selectedOffer.vendorId) : "",
+                  onChange: (event) => setSelectedOfferId(event.target.value)
+                }, selectedProduct.offers.map((offer) => e(
+                  "option",
+                  { key: `offer-${offer.vendorId}`, value: String(offer.vendorId) },
+                  `${offer.vendorName} · ₹${offer.price.toLocaleString("en-IN")} · ${offer.stock} in stock`
+                )))
               ),
               e(
                 "div",
                 { className: "mb-3" },
-                e("p", { className: "text-muted small" }, `Stock: ${selectedProduct.stock} units available`)
+                e("p", { className: "text-muted small" }, selectedOffer
+                  ? `Stock: ${selectedOffer.stock} units available`
+                  : "No seller has listed this product")
               ),
               e(
                 "div",
@@ -499,12 +598,13 @@ function HomeCatalogApp() {
             {
               type: "button",
               className: "btn btn-success",
+              disabled: !selectedOffer || selectedOffer.stock < 1,
               onClick: () => {
-                addToCart(selectedProduct);
+                addToCart(selectedProduct, 1, selectedOffer);
                 setIsDetailOpen(false);
               }
             },
-            "Add to Cart & Order"
+            "Add to Cart"
           )
         )
       )
@@ -575,6 +675,7 @@ function HomeCatalogApp() {
 }
 
 document.addEventListener("DOMContentLoaded", function () {
+  updateCartCount();
   const rootElement = document.getElementById("home-react-root");
   if (!rootElement) return;
 

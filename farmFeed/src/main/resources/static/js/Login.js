@@ -26,7 +26,7 @@ document.addEventListener("DOMContentLoaded", () => {
         localStorage.setItem("user_type", "farmer");
         Toast.success("Farmer Login Successful!");
         setTimeout(() => {
-            window.location.href = "FarmerAccount.html";
+            window.location.href = "Home.html";
         }, 1000);
       } else {
         Toast.error(data.error || "Invalid Farmer Credentials");

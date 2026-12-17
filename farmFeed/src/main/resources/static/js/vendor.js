@@ -12,7 +12,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const logoutBtn = document.getElementById("logoutBtn");
   if (logoutBtn) {
-    logoutBtn.addEventListener("click", () => {
+    logoutBtn.addEventListener("click", async () => {
+      try {
+        await fetch(`${BASE_URL}/api/auth/logout`, { method: "POST" });
+      } catch (error) {
+        console.error("Could not end the server session:", error);
+      }
       localStorage.clear();
       window.location.href = "Login.html";
     });

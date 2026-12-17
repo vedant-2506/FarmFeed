@@ -6,7 +6,9 @@ import org.springframework.web.bind.annotation.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import jakarta.servlet.http.HttpServletRequest;
 import com.example.farmFeed.entity.Farmer;
+import com.example.farmFeed.config.SessionIdentity;
 import com.example.farmFeed.service.FarmerService;
 import java.util.Optional;
 import java.util.Map;
@@ -20,6 +22,20 @@ public class FarmerController {
 
     @Autowired
     private FarmerService service;
+
+    @Autowired
+    private SessionIdentity sessionIdentity;
+
+    @ModelAttribute
+    public void authorizeFarmerData(HttpServletRequest request) {
+        String path = request.getRequestURI();
+        if (path.matches(".*/api/farmer/\\d+")) {
+            Long farmerId = Long.valueOf(path.substring(path.lastIndexOf('/') + 1));
+            sessionIdentity.requireUser(request, "farmer", farmerId);
+        } else if (path.endsWith("/api/farmer/reset-password")) {
+            sessionIdentity.requireRole(request, "farmer");
+        }
+    }
 
     /**
      * POST /api/Farmer/SignUp - Register a new farmer
@@ -72,7 +88,9 @@ public class FarmerController {
      * POST /api/Farmer/Login - Login farmer with phone and password
      */
     @PostMapping("/Login")
-    public ResponseEntity<?> Login(@RequestBody Map<String, String> credentials) {
+    public ResponseEntity<?> Login(
+            @RequestBody Map<String, String> credentials,
+            HttpServletRequest request) {
         try {
             String phone = credentials.get("phone");
             String password = credentials.get("password");
@@ -89,6 +107,7 @@ public class FarmerController {
 
             if (farmer.isPresent()) {
                 Farmer f = farmer.get();
+                sessionIdentity.establish(request, "farmer", f.getId());
                 logger.info("Login successful for phone: {}", phone);
                 return ResponseEntity.ok(Map.of(
                     "success", true,
@@ -96,7 +115,7 @@ public class FarmerController {
                     "farmer_id", f.getId(),
                     "phone", f.getPhone(),
                     "fullName", f.getFullName() != null ? f.getFullName() : "Farmer",
-                    "address", f.getAddress()
+                    "address", f.getAddress() != null ? f.getAddress() : ""
                 ));
             } else {
                 logger.warn("Login failed - invalid credentials for phone: {}", phone);
@@ -114,7 +133,9 @@ public class FarmerController {
      * POST /api/farmer/reset-password - Reset farmer password
      */
     @PostMapping("/reset-password")
-    public ResponseEntity<?> resetPassword(@RequestBody Map<String, String> request) {
+    public ResponseEntity<?> resetPassword(
+            @RequestBody Map<String, String> request,
+            HttpServletRequest httpRequest) {
         try {
             String phone = request.get("phone");
             String newPassword = request.get("password");
@@ -124,13 +145,18 @@ public class FarmerController {
                     .body(Map.of("success", false, "error", "Phone and password required"));
             }
 
-            Optional<Farmer> farmer = service.findByPhone(phone);
+            long farmerId = sessionIdentity.authenticatedUserId(httpRequest, "farmer");
+            Optional<Farmer> farmer = service.findById(farmerId);
             if (farmer.isEmpty()) {
                 return ResponseEntity.badRequest()
                     .body(Map.of("success", false, "error", "Farmer not found"));
             }
 
             Farmer f = farmer.get();
+            if (phone == null || !phone.equals(f.getPhone())) {
+                return ResponseEntity.status(403)
+                    .body(Map.of("success", false, "error", "You can only change your own password"));
+            }
             f.setPassword(newPassword);
             service.save(f);
 
@@ -159,10 +185,12 @@ public class FarmerController {
             return ResponseEntity.ok(Map.of(
                 "success", true,
                 "farmer_id", f.getId(),
-                "fullName", f.getFullName(),
-                "phone", f.getPhone(),
-                "email", f.getEmail(),
-                "address", f.getAddress()
+                "fullName", f.getFullName() != null ? f.getFullName() : "",
+                "phone", f.getPhone() != null ? f.getPhone() : "",
+                "email", f.getEmail() != null ? f.getEmail() : "",
+                "address", f.getAddress() != null ? f.getAddress() : "",
+                "city", f.getCity() != null ? f.getCity() : "",
+                "state", f.getState() != null ? f.getState() : ""
             ));
         } catch (Exception e) {
             return ResponseEntity.badRequest()

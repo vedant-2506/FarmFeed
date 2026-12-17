@@ -5,6 +5,8 @@ import com.example.farmFeed.entity.Farmer;
 import com.example.farmFeed.entity.Vendor;
 import com.example.farmFeed.entity.Notification;
 import com.example.farmFeed.service.AdminService;
+import com.example.farmFeed.config.SessionIdentity;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -23,6 +25,25 @@ public class AdminController {
 
     @Autowired
     private AdminService adminService;
+
+    @Autowired
+    private SessionIdentity sessionIdentity;
+
+    @ModelAttribute
+    public void authorizeAdminOperations(HttpServletRequest request) {
+        String path = request.getRequestURI();
+        if (path.endsWith("/api/admin/login") || path.endsWith("/api/admin/register")) {
+            return;
+        }
+
+        sessionIdentity.requireRole(request, "admin");
+        java.util.regex.Matcher adminPath = java.util.regex.Pattern
+                .compile(".*/api/admin/(\\d+)(?:/.*)?")
+                .matcher(path);
+        if (adminPath.matches()) {
+            sessionIdentity.requireUser(request, "admin", Long.valueOf(adminPath.group(1)));
+        }
+    }
 
     @PostMapping("/register")
     public ResponseEntity<?> registerAdmin(@RequestBody Admin admin) {
@@ -96,7 +117,9 @@ public class AdminController {
      * POST /api/admin/login - Admin login
      */
     @PostMapping("/login")
-    public ResponseEntity<?> login(@RequestBody Map<String, String> credentials) {
+    public ResponseEntity<?> login(
+            @RequestBody Map<String, String> credentials,
+            HttpServletRequest request) {
         try {
             logger.info("Admin login attempt");
             
@@ -107,6 +130,7 @@ public class AdminController {
             
             if (admin.isPresent()) {
                 adminService.updateLastLogin(admin.get().getId());
+                sessionIdentity.establish(request, "admin", admin.get().getId());
                 
                 return ResponseEntity.ok(Map.of(
                         "success", true,
@@ -372,11 +396,13 @@ public class AdminController {
      * POST /api/admin/report-issue - Report system issue
      */
     @PostMapping("/report-issue")
-    public ResponseEntity<?> reportIssue(@RequestBody Map<String, String> request) {
+    public ResponseEntity<?> reportIssue(
+            @RequestBody Map<String, String> request,
+            HttpServletRequest httpRequest) {
         try {
             logger.info("Reporting system issue");
             
-            Long adminId = Long.parseLong(request.get("adminId"));
+            Long adminId = sessionIdentity.authenticatedUserId(httpRequest, "admin");
             String issue = request.get("issue");
             String description = request.get("description");
             

@@ -1,6 +1,8 @@
 package com.example.farmFeed.controller;
 
 import com.example.farmFeed.service.VendorInventoryService;
+import com.example.farmFeed.config.SessionIdentity;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -18,6 +20,20 @@ public class VendorInventoryController {
 
     @Autowired
     private VendorInventoryService inventoryService;
+
+    @Autowired
+    private SessionIdentity sessionIdentity;
+
+    @ModelAttribute
+    public void authorizeVendorInventoryAccess(HttpServletRequest request) {
+        sessionIdentity.requireRole(request, "vendor");
+        java.util.regex.Matcher vendorPath = java.util.regex.Pattern
+                .compile(".*/api/vendor-inventory/(?:analysis/)?(\\d+)(?:/.*)?")
+                .matcher(request.getRequestURI());
+        if (vendorPath.matches()) {
+            sessionIdentity.requireUser(request, "vendor", Long.valueOf(vendorPath.group(1)));
+        }
+    }
 
     private Long parseFertilizerId(String id) {
         if (id == null || id.trim().isEmpty() || "undefined".equals(id)) {
@@ -42,7 +58,9 @@ public class VendorInventoryController {
     }
 
     @PostMapping("/add")
-    public ResponseEntity<?> addToInventory(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<?> addToInventory(
+            @RequestBody Map<String, Object> request,
+            HttpServletRequest httpRequest) {
         try {
             if (request.get("vendorId") == null) {
                 throw new IllegalArgumentException("vendorId required");
@@ -57,7 +75,11 @@ public class VendorInventoryController {
                 throw new IllegalArgumentException("quantity required");
             }
 
-            Long vendorId = Long.parseLong(request.get("vendorId").toString());
+            Long vendorId = sessionIdentity.authenticatedUserId(httpRequest, "vendor");
+            if (!vendorId.toString().equals(request.get("vendorId").toString())) {
+                return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                        .body(Map.of("success", false, "error", "You can only manage your own inventory"));
+            }
             String fertId = request.get("fertilizerId").toString();
             
             if ("undefined".equals(fertId) || fertId.trim().isEmpty()) {
@@ -90,9 +112,15 @@ public class VendorInventoryController {
      * POST /api/vendor-inventory/check - Check if vendor already has fertilizer
      */
     @PostMapping("/check")
-    public ResponseEntity<?> checkInventoryItem(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<?> checkInventoryItem(
+            @RequestBody Map<String, Object> request,
+            HttpServletRequest httpRequest) {
         try {
-            Long vendorId = Long.parseLong(request.get("vendorId").toString());
+            Long vendorId = sessionIdentity.authenticatedUserId(httpRequest, "vendor");
+            if (request.get("vendorId") == null || !vendorId.toString().equals(request.get("vendorId").toString())) {
+                return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                        .body(Map.of("success", false, "error", "You can only manage your own inventory"));
+            }
             String fertilizerIdStr = request.get("fertilizerId").toString();
             Long fertilizerId = parseFertilizerId(fertilizerIdStr);
 
@@ -113,9 +141,15 @@ public class VendorInventoryController {
      * PUT /api/vendor-inventory/update - Update price and quantity
      */
     @PutMapping("/update")
-    public ResponseEntity<?> updateInventoryItem(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<?> updateInventoryItem(
+            @RequestBody Map<String, Object> request,
+            HttpServletRequest httpRequest) {
         try {
-            Long vendorId = Long.parseLong(request.get("vendorId").toString());
+            Long vendorId = sessionIdentity.authenticatedUserId(httpRequest, "vendor");
+            if (request.get("vendorId") == null || !vendorId.toString().equals(request.get("vendorId").toString())) {
+                return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                        .body(Map.of("success", false, "error", "You can only manage your own inventory"));
+            }
             String fertilizerIdStr = request.get("fertilizerId").toString();
             Long fertilizerId = parseFertilizerId(fertilizerIdStr);
             
